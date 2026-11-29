@@ -176,13 +176,26 @@ def main():
         store, _ = ensure_store(config, scope)
         os.chdir(store)
         os.execve(config["binary"], [config["binary"], "browser", "--host", "127.0.0.1", "--port", str(scope["port"]), "--no-open"], environment(store))
-    if args and args[0] == "open":
+    if args and args[0] in ("open", "enabled"):
         parser = argparse.ArgumentParser()
         parser.add_argument("--project-id")
         parser.add_argument("--stream-id")
         parser.add_argument("--if-enabled", action="store_true")
         options = parser.parse_args(args[1:])
         scope = select_scope(config, options.project_id, options.stream_id)
+        if args[0] == "enabled":
+            # Exit 1 means opt-out; exit 2 means configured but unavailable.
+            # This probe must not create a store or start any service.
+            if not scope:
+                raise SystemExit(1)
+            home, _ = resolve(scope)
+            store = home / "issues"
+            config_path = store / "backlog" / "config.yml"
+            if store.is_symlink() or (store / "backlog").is_symlink() or config_path.is_symlink():
+                raise RuntimeError("Backlog configuration must stay inside its private store")
+            if not config_path.is_file():
+                raise RuntimeError("The scoped Backlog store has not been initialized; open its viewer separately")
+            return
         if not scope and options.if_enabled:
             return
         if not scope:
@@ -205,4 +218,5 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, KeyError, RuntimeError, RegistryError, subprocess.SubprocessError) as error:
-        raise SystemExit(f"project-backlog: {error}") from error
+        print(f"project-backlog: {error}", file=sys.stderr)
+        raise SystemExit(2 if sys.argv[1:2] == ["enabled"] else 1) from error

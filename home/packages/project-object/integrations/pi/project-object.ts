@@ -922,6 +922,19 @@ export function discoverScopeSkills(project: ProjectContext, stream?: StreamCont
   }
 }
 
+export function backlogCatchupState(project: ProjectContext, stream?: StreamContext): "enabled" | "legacy" | "unavailable" {
+  try {
+    execFileSync(process.env.PROJECT_OBJECT_BACKLOG_CLI || "project-backlog", [
+      "enabled", "--project-id", project.id,
+      ...(stream ? ["--stream-id", stream.id] : []),
+    ], { timeout: 2000, stdio: "ignore" });
+    return "enabled";
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { status?: number };
+    return failure.code === "ENOENT" || failure.status === 1 ? "legacy" : "unavailable";
+  }
+}
+
 export default function projectObjectExtension(pi: ExtensionAPI) {
   let resolution: Resolution = {};
   let startupWorklog = "";
@@ -1296,10 +1309,26 @@ export default function projectObjectExtension(pi: ExtensionAPI) {
       const scopeHome = stream?.streamHome || project.projectHome;
       const mainDirectory = stream?.mainDirectory || project.mainDirectory;
       const scopeDescription = stream ? `${stream.name} stream in the ${project.name} project` : `${project.name} project`;
+      const backlogState = backlogCatchupState(project, stream);
+      const currentWork = backlogState === "legacy"
+        ? "TODO.md as the current task list and NOTES.md only when relevant"
+        : backlogState === "enabled"
+          ? "current issues through project-backlog rather than treating TODO.md as the current task list"
+          : "available legacy context without inferring the unavailable current issue state";
+      const backlogGuidance = backlogState === "legacy" ? "" : [
+        "This is a read-only catchup: do not initialize stores, edit records, promote ideas, migrate files or start work.",
+        ...(backlogState === "enabled" ? [
+          `Use this exact scope prefix for CLI reads: PROJECT_OBJECT_ID=${project.id} PROJECT_OBJECT_STREAM_ID=${stream?.id || ""} project-backlog`,
+          "Start with task list --plain --max-count 12; filter or page if needed to find active work, and inspect relevant task details and blockers.",
+          "Use draft list --plain --max-count 8 and doc list --plain --max-count 12. Mention relevant inbox drafts as uncommitted ideas, not agreed next tasks. Read a document body only if needed to understand the current work.",
+        ] : ["Backlog scope availability could not be verified. Do not call project-backlog record commands, which could initialize an absent store; report the access gap instead of inferring current issue state from TODO.md."]),
+        "Consult legacy TODO.md or NOTES.md only when relevant, without duplicating their entries into issues. If record access fails, state what could not be checked rather than claiming the backlog is empty.",
+      ].join("\n");
       pi.sendUserMessage([
         `Catch me up on where we left off in the ${scopeDescription} and what I should do next.`,
         "Do not introduce or explain the project to me. Assume I remember what it is.",
-        `Use tools to inspect the newest relevant worklog entries first, then TODO.md as the current task list and NOTES.md only when relevant, plus uncommitted Git changes and recent commits in the working directory when it is a Git repository. Treat repository or application data as authoritative for mutable operational facts. ${stream ? "Use inherited project instructions as stable background; keep detailed stream findings local." : "Include bounded stream activity and unresolved projectAttention worklog entries when relevant, without copying stream detail into project artifacts."}`,
+        `Use tools to inspect the newest relevant worklog entries first, then ${currentWork}, plus uncommitted Git changes and recent commits in the working directory when it is a Git repository. Treat repository or application data as authoritative for mutable operational facts. ${stream ? "Use inherited project instructions as stable background; keep detailed stream findings local." : "Include bounded stream activity and unresolved projectAttention worklog entries when relevant, without copying stream detail into project artifacts."}`,
+        backlogGuidance,
         `Worklog: ${join(scopeHome, "worklogs", "events.jsonl")}`,
         `Scope home: ${scopeHome}`,
         `Project home: ${project.projectHome}`,

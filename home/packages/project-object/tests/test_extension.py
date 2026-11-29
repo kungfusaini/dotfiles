@@ -9,6 +9,19 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = (ROOT / "integrations" / "pi" / "project-object.ts").as_uri()
+CATCHUP_EXPRESSION = """
+const commands = {};
+let sent;
+m.default({
+  on: () => {}, registerTool: () => {},
+  registerCommand: (name, command) => { commands[name] = command; },
+  sendUserMessage: (message) => { sent = message; },
+});
+await commands.catchup.handler('picker follow-up', {
+  isIdle: () => true, ui: { notify: () => {} },
+});
+console.log(JSON.stringify(sent));
+"""
 
 
 class ExtensionTests(unittest.TestCase):
@@ -49,6 +62,7 @@ class ExtensionTests(unittest.TestCase):
             "PROJECT_OBJECT_STREAM_ID",
             "PROJECT_OBJECT_STREAM_HOME",
             "PROJECT_OBJECT_STREAM_CLI",
+            "PROJECT_OBJECT_BACKLOG_CLI",
             "PI_CODING_AGENT_SESSION_DIR",
         ):
             environment.pop(name, None)
@@ -404,23 +418,7 @@ console.log(JSON.stringify({ existedBefore, existsAfter: fs.existsSync(snapshot)
         self.assertIn("singly linked regular file", result.stdout)
 
     def test_catchup_command_requests_recent_work_and_next_step_only(self):
-        expression = """
-const commands = {};
-let sent;
-const pi = {
-  on: () => {},
-  registerTool: () => {},
-  registerCommand: (name, command) => { commands[name] = command; },
-  sendUserMessage: (message) => { sent = message; },
-};
-m.default(pi);
-await commands.catchup.handler('picker follow-up', {
-  isIdle: () => true,
-  ui: { notify: () => {} },
-});
-console.log(JSON.stringify(sent));
-"""
-        result = self.node(expression, {"PROJECT_OBJECT_ID": self.project_id})
+        result = self.node(CATCHUP_EXPRESSION, {"PROJECT_OBJECT_ID": self.project_id})
         self.assertEqual(result.returncode, 0, result.stderr)
         prompt = json.loads(result.stdout)
         self.assertIn("What we were doing", prompt)
@@ -430,6 +428,62 @@ console.log(JSON.stringify(sent));
         self.assertIn("worklogs/events.jsonl", prompt)
         self.assertIn("Do not introduce or explain the project", prompt)
         self.assertIn("picker follow-up", prompt)
+
+    def backlog_probe(self, status):
+        helper = self.root / "project-backlog"
+        calls = self.root / "backlog-calls.json"
+        helper.write_text(f"#!/usr/bin/env python3\nimport json,sys\nfrom pathlib import Path\nPath({str(calls)!r}).write_text(json.dumps(sys.argv[1:]))\nraise SystemExit({status})\n")
+        helper.chmod(0o755)
+        return helper, calls
+
+    def test_catchup_reads_enabled_stream_records_without_injecting_documents(self):
+        stream_id = str(uuid.uuid4())
+        (self.home / self.project_id / "streams.json").write_text(json.dumps({"version": 1, "streams": [{"id": stream_id, "name": "Work"}]}))
+        scope = self.home / self.project_id / "streams" / stream_id
+        docs = scope / "issues" / "backlog" / "docs"
+        docs.mkdir(parents=True)
+        (docs / "doc-1.md").write_text("DOCUMENT_BODY_MUST_NOT_BE_INJECTED")
+        (scope / "TODO.md").write_text("LEGACY_TASK_MUST_NOT_BE_INJECTED")
+        before = {p: p.read_bytes() for p in scope.rglob("*") if p.is_file()}
+        helper, calls = self.backlog_probe(0)
+        result = self.node(CATCHUP_EXPRESSION, {"PROJECT_OBJECT_ID": self.project_id, "PROJECT_OBJECT_STREAM_ID": stream_id, "PROJECT_OBJECT_BACKLOG_CLI": str(helper), "PROJECT_OBJECT_BACKLOG": str(self.root / "old-picker-launcher")})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = json.loads(result.stdout)
+        self.assertEqual(json.loads(calls.read_text()), ["enabled", "--project-id", self.project_id, "--stream-id", stream_id])
+        self.assertIn("current issues through project-backlog", prompt)
+        self.assertIn("task list --plain --max-count 12", prompt)
+        self.assertIn("draft list --plain --max-count 8", prompt)
+        self.assertIn("doc list --plain --max-count 12", prompt)
+        self.assertIn("Read a document body only if needed", prompt)
+        self.assertIn("uncommitted ideas, not agreed next tasks", prompt)
+        self.assertIn(f"PROJECT_OBJECT_ID={self.project_id} PROJECT_OBJECT_STREAM_ID={stream_id}", prompt)
+        self.assertNotIn("DOCUMENT_BODY_MUST_NOT_BE_INJECTED", prompt)
+        self.assertNotIn("LEGACY_TASK_MUST_NOT_BE_INJECTED", prompt)
+        self.assertIn("do not initialize stores", prompt)
+        self.assertIn("What we were doing; Where we left off; What's next", prompt)
+        self.assertEqual({p: p.read_bytes() for p in scope.rglob("*") if p.is_file()}, before)
+
+    def test_catchup_opt_out_or_missing_helper_preserves_legacy_flow(self):
+        helper, calls = self.backlog_probe(1)
+        for executable in (helper, self.root / "missing-helper"):
+            with self.subTest(executable=executable):
+                result = self.node(CATCHUP_EXPRESSION, {"PROJECT_OBJECT_ID": self.project_id, "PROJECT_OBJECT_BACKLOG_CLI": str(executable)})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                prompt = json.loads(result.stdout)
+                self.assertIn("then TODO.md as the current task list and NOTES.md only when relevant", prompt)
+                self.assertNotIn("draft list", prompt)
+        self.assertEqual(json.loads(calls.read_text()), ["enabled", "--project-id", self.project_id])
+
+    def test_catchup_reports_probe_failure_without_claiming_issue_state(self):
+        helper, _ = self.backlog_probe(2)
+        result = self.node(CATCHUP_EXPRESSION, {"PROJECT_OBJECT_ID": self.project_id, "PROJECT_OBJECT_BACKLOG_CLI": str(helper)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = json.loads(result.stdout)
+        self.assertIn("availability could not be verified", prompt)
+        self.assertIn("state what could not be checked", prompt)
+        self.assertNotIn("then TODO.md as the current task list", prompt)
+        self.assertIn("Do not call project-backlog record commands", prompt)
+        self.assertNotIn("task list --plain", prompt)
 
     def test_stream_create_tool_registers_stream_without_opening_workspace(self):
         hyprctl = self.root / "hyprctl"

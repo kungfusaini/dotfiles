@@ -14,6 +14,8 @@ project-backlog open
 project-backlog where
 ```
 
+`/catchup` checks the pilot with the read-only `project-backlog enabled` probe (exit 0 enabled, 1 opted out, 2 unavailable). In enabled scopes it asks the agent to inspect issues and bounded draft/document listings, opening document bodies only when relevant. Drafts remain ideas, not committed tasks; legacy TODO/NOTES are consulted as relevant rather than synchronized. The probe creates no store or service, and catchup does not change records. Unconfigured scopes keep their existing catchup flow; probe/access failures are reported as visibility gaps rather than an empty backlog.
+
 Records live under the owning scope's `issues/backlog/`, outside code repositories and isolated worktrees. Initialization is filesystem-only: no Git repository, auto-commits, remote operations, or generated agent instructions. The helper rejects absent, archived, ambiguous and unconfigured scopes rather than selecting another store. Local files are private; the live viewer is editable and loopback access is not a security boundary against other local processes.
 
 On first entry to an enabled closed workspace, the picker opens its viewer. A user-service worker removes terminal-ancestry ambiguity before calling the existing verified `project-workspace-exec project-browser` route. An existing correctly titled app window on that exact workspace is retained without moving or focusing it. Manually closing the viewer does not change tasks; `project-backlog open` opens it again. A viewer failure warns without rolling back the workspace.

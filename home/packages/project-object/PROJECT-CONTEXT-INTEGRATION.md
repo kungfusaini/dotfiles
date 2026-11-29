@@ -72,7 +72,7 @@ At Pi resource discovery and session start, the extension:
 - displays `Project: <name>` in Pi's status area;
 - exposes `/project` to show the resolved project paths;
 - exposes `project_worklog_append` for validated, private, append-only continuity events at `worklogs/events.jsonl`;
-- exposes `/catchup [optional focus]` to ask Pi for a concise account of recent work, the stopping point, and the next action using that worklog, the current TODO, relevant notes, and Git evidence;
+- exposes `/catchup [optional focus]` to ask Pi for a concise account of recent work, the stopping point, and the next action using the worklog and Git evidence. Opt-in Backlog scopes use current issues, bounded inbox/document listings and relevant document bodies; other scopes retain the current TODO/relevant-notes flow. Catchup is read-only and does not promote inbox ideas into work;
 - advertises Project Object-owned skills from `skills/<skill-name>/SKILL.md`, with stream skills ordered before inherited project skills.
 
 Skill discovery validates the canonical UUID scope home, skills root, immediate skill directory, and singly linked regular skill contents without following symlinks. It copies each validated skill into a private, size-bounded runtime snapshot so later Pi invocation cannot reopen a replaced source path; the Project Object skill directory remains the editable source of truth. Missing skill roots and directories without `SKILL.md` are ignored. Pi handles skill metadata validation and command/model routing; `/reload` refreshes changed skills.

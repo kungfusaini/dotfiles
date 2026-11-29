@@ -116,6 +116,36 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual([call.args[0][2] for call in run.call_args_list], ["start", "restart"])
         self.assertTrue(all(call.args[0][0] == "systemctl" for call in run.call_args_list))
 
+    def test_enabled_probe_is_read_only_and_distinguishes_opt_out_from_failure(self):
+        config_path = self.root / "settings.json"
+        config_path.write_text(json.dumps(self.config))
+        todo = self.stream_home / "TODO.md"
+        todo.write_text("Legacy work stays untouched.\n")
+        env = {**os.environ, "PROJECT_BACKLOG_CONFIG": str(config_path), "PYTHONPATH": str(ROOT.parent / "project-object" / "lib"), "PYTHONDONTWRITEBYTECODE": "1"}
+        command = [sys.executable, str(ROOT / "project-backlog.py"), "enabled", "--project-id", self.project_id]
+        missing_store = subprocess.run([*command, "--stream-id", self.stream_id], env=env, capture_output=True, text=True)
+        self.assertEqual(missing_store.returncode, 2)
+        self.assertFalse((self.stream_home / "issues").exists())
+        store_config = self.stream_home / "issues" / "backlog" / "config.yml"
+        store_config.parent.mkdir(parents=True)
+        store_config.write_text("projectName: Fixture\nfilesystemOnly: true\n")
+        before = {p: p.read_bytes() for p in self.stream_home.rglob("*") if p.is_file()}
+        enabled = subprocess.run([*command, "--stream-id", self.stream_id], env=env, capture_output=True, text=True)
+        self.assertEqual(enabled.returncode, 0, enabled.stderr)
+        self.assertEqual(enabled.stdout, "")
+        # Explicit project-only context cannot accidentally inherit a stream.
+        opted_out = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(opted_out.returncode, 1)
+        self.stream["archivedAt"] = "2026-01-01T00:00:00Z"
+        self.write_registry()
+        broken = subprocess.run([*command, "--stream-id", self.stream_id], env=env, capture_output=True, text=True)
+        self.assertEqual(broken.returncode, 2)
+        config_path.write_text("{")
+        malformed = subprocess.run([*command, "--stream-id", self.stream_id], env=env, capture_output=True, text=True)
+        self.assertEqual(malformed.returncode, 2)
+        self.assertEqual({p: p.read_bytes() for p in self.stream_home.rglob("*") if p.is_file()}, before)
+        self.assertEqual(todo.read_text(), "Legacy work stays untouched.\n")
+
     def test_other_scope_open_is_a_noop(self):
         with mock.patch.object(bridge, "settings", return_value=self.config), mock.patch.object(sys, "argv", ["project-backlog", "open", "--if-enabled", "--project-id", str(uuid.uuid4())]), mock.patch.object(bridge.subprocess, "run") as run:
             bridge.main()
