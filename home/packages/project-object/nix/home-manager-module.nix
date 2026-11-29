@@ -5,7 +5,7 @@ let
   package = cfg.package;
   backlogLauncher = pkgs.callPackage ../../project-backlog {
     backlog = cfg.backlog.package;
-    inherit (cfg.backlog) scopes;
+    inherit (cfg.backlog) scopes projects;
   };
   backlogServices = lib.listToAttrs (lib.concatMap (scope:
     let
@@ -37,6 +37,27 @@ let
         };
       }
     ]) cfg.backlog.scopes);
+  backlogTemplates = lib.optionalAttrs (cfg.backlog.projects != [ ]) {
+    "project-backlog@" = {
+      Unit = { Description = "Private scope Backlog.md server %i"; PartOf = [ "graphical-session.target" ]; };
+      Service = {
+        ExecStart = "${backlogLauncher}/bin/project-backlog serve --scope %i";
+        Restart = "on-failure";
+        RestartSec = 3;
+        UMask = "0077";
+      };
+    };
+    "project-backlog-viewer@" = {
+      Unit = { Description = "Open scoped Backlog.md viewer %i"; PartOf = [ "graphical-session.target" ]; };
+      Service = {
+        Type = "oneshot";
+        ExecStart = "${backlogLauncher}/bin/project-backlog show --scope %i";
+        Environment = "PATH=${lib.makeBinPath [ package pkgs.hyprland pkgs.systemd ]}:/etc/profiles/per-user/${config.home.username}/bin";
+        TimeoutStartSec = 70;
+        UMask = "0077";
+      };
+    };
+  };
 in
 {
   options.programs.project-object = {
@@ -49,8 +70,21 @@ in
       description = "Project Object package to install.";
     };
     backlog = {
-      enable = lib.mkEnableOption "the minimal scope-local Backlog.md pilot";
+      enable = lib.mkEnableOption "private scope-local Backlog.md records";
       package = lib.mkOption { type = lib.types.package; description = "Pinned Backlog.md package."; };
+      projects = lib.mkOption {
+        default = [ ];
+        description = "Opt in a parent and all its current/future streams, with separate stores and a reserved loopback port range.";
+        type = lib.types.listOf (lib.types.submodule {
+          options = {
+            projectId = lib.mkOption { type = lib.types.strMatching "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"; };
+            ports = lib.mkOption {
+              type = lib.types.addCheck (lib.types.listOf lib.types.port) (v: builtins.length v == 2 && builtins.elemAt v 0 <= builtins.elemAt v 1);
+              description = "Inclusive reserved range; ports are assigned once under a private lock and retained across restarts.";
+            };
+          };
+        });
+      };
       scopes = lib.mkOption {
         default = [ ];
         description = "Opt-in project/stream stores. No existing TODO files are migrated.";
@@ -77,8 +111,17 @@ in
 
   config = lib.mkIf cfg.enable {
     home.packages = [ package ] ++ lib.optionals cfg.backlog.enable [ backlogLauncher cfg.backlog.package ];
-    systemd.user.services = lib.mkIf cfg.backlog.enable backlogServices;
+    systemd.user.services = lib.mkIf cfg.backlog.enable (backlogServices // backlogTemplates);
     assertions = lib.optionals cfg.backlog.enable [
+      {
+        assertion = builtins.length cfg.backlog.projects == builtins.length (lib.unique (map (p: p.projectId) cfg.backlog.projects));
+        message = "Backlog project policies must be unique.";
+      }
+      {
+        assertion = lib.all (p: lib.all (q: p == q || builtins.elemAt p.ports 1 < builtins.elemAt q.ports 0 || builtins.elemAt q.ports 1 < builtins.elemAt p.ports 0) cfg.backlog.projects) cfg.backlog.projects
+          && lib.all (s: lib.all (p: s.port < builtins.elemAt p.ports 0 || s.port > builtins.elemAt p.ports 1) cfg.backlog.projects) cfg.backlog.scopes;
+        message = "Backlog project ranges and explicit scope ports must not overlap.";
+      }
       {
         assertion = builtins.length cfg.backlog.scopes == builtins.length (lib.unique (map (s: s.port) cfg.backlog.scopes));
         message = "Backlog scopes must have distinct loopback ports.";

@@ -132,7 +132,12 @@ in
     enable = true;
     backlog = {
       enable = true;
-      # Pilot only. Other scopes retain their existing task/workspace behavior.
+      # Whole Command Center, including future streams. Other projects are unchanged.
+      projects = [{
+        projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";
+        ports = [ 16421 16520 ];
+      }];
+      # Keep the established Agents viewer's URL and service identity.
       scopes = [{
         projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";
         streamId = "b5c4f742-e090-438c-8110-2af5bf59f1de";

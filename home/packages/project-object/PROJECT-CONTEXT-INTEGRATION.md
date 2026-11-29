@@ -24,7 +24,7 @@ snapshots/
 worklogs/
 ```
 
-`AGENTS.md` holds concise stable scope and guidance, `NOTES.md` is an informal scratchpad, and `TODO.md` is the current task list. Mutable operational facts remain authoritative in the repository or application; completed history belongs in the append-only worklog. Separate context and status files are intentionally not created because they duplicate these roles.
+`AGENTS.md` holds concise stable scope and guidance. Where scope guidance selects `project-backlog`, Drafts hold ideas, Documents hold developed notes/plans and Issues hold intended work; legacy files are task-free historical pointers after an approved cutover. Other scopes retain `NOTES.md` as an informal scratchpad and `TODO.md` as the current task list. Mutable operational facts remain authoritative in the repository or application; completed history belongs in the append-only worklog. Separate context and status files are intentionally not created because they duplicate these roles.
 
 The registry stores only the durable UUID and project metadata. `projectHome` is always derived from the validated UUID and current XDG data root. A legacy absolute `projectHome` is accepted only when it exactly equals that canonical path, then removed when the picker next writes the registry. Existing files are never overwritten.
 

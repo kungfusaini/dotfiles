@@ -1,9 +1,9 @@
-{ lib, stdenvNoCC, makeWrapper, python3, systemd, backlog, scopes }:
+{ lib, stdenvNoCC, makeWrapper, python3, systemd, backlog, scopes, projects ? [ ] }:
 
 let
   settings = builtins.toJSON {
     binary = "${backlog}/bin/backlog";
-    inherit scopes;
+    inherit scopes projects;
   };
 in stdenvNoCC.mkDerivation {
   pname = "project-backlog";
@@ -24,7 +24,7 @@ in stdenvNoCC.mkDerivation {
       --prefix PATH : ${lib.makeBinPath [ python3 systemd ]}
   '';
   meta = {
-    description = "Private scope-local Backlog.md pilot for Project Object";
+    description = "Private scope-local Backlog.md records for Project Object";
     license = lib.licenses.mit;
     platforms = lib.platforms.linux;
   };

@@ -30,13 +30,15 @@ When present, replace the `<!-- project-object:init-scope -->` placeholder with 
 
 Separate known facts from hypotheses. Do not claim that exploratory assumptions are established architecture, and never erase existing guidance merely to normalize the file.
 
-### `TODO.md`
+### Working records
 
-Use the existing `Now`, `Next`, and `Waiting` sections. Preserve existing tasks and merge roughly three to seven immediate, scope-owned actions without duplication. Prefer discovery and decision steps before implementation when the goal is exploratory. Put real external blockers under `Waiting`; do not duplicate completed history.
+Check the attached scope's policy with `project-backlog configured`. Exit 0 selects Backlog even if its store is not initialized yet; exit 1 keeps the legacy layout below only when scoped guidance does not select Backlog. A conflict between guidance and helper policy is an access gap, not permission to create a parallel task list. If the helper is absent and scoped guidance does not select Backlog, use the legacy layout. For other helper failures, or when scoped guidance selects Backlog but the helper is missing, stop and report the access gap rather than creating a parallel TODO list.
 
-### `NOTES.md`, `plans/`, and `skills/`
+For Backlog scopes, use the scoped wrapper to read existing issues and relevant documents. `/init` authorizes the minimal local records setup, not a viewer or service launch. Reuse initial tasks already seeded by stream creation; add only missing immediate, scope-owned actions, with no task quota. Keep ideas in Drafts and developed notes/plans in Documents. Do not promote an idea to intended work automatically. Leave task-free `TODO.md`/`NOTES.md` pointers and existing research/prototype paths intact; do not create new working plans in legacy files.
 
-Leave them untouched by default. Use `NOTES.md` only when the user already supplied rough, changing, or unverified material worth retaining. Use `plans/` only for an actual detailed plan; do not create one merely because the directory exists. Create or change a Project Object-owned skill only when the user separately requests that reusable workflow.
+For legacy scopes, use the existing `TODO.md` `Now`, `Next`, and `Waiting` sections. Preserve existing tasks and merge roughly three to seven immediate, scope-owned actions without duplication. Prefer discovery and decision steps before implementation when the goal is exploratory. Put real external blockers under `Waiting`; do not duplicate completed history. Leave `NOTES.md` and `plans/` untouched unless the user already supplied rough material or an actual detailed plan worth retaining; do not create a plan merely because the directory exists.
+
+Create or change a Project Object-owned skill only when the user separately requests that reusable workflow.
 
 ### Worklog
 
@@ -56,7 +58,7 @@ Reply with only:
 
 - the scope objective in one sentence;
 - files changed;
-- the first `Now` action and any `Waiting` blocker.
+- the first next action and any real blocker (use saved issue references for Backlog scopes).
 
 ## Hard boundaries
 

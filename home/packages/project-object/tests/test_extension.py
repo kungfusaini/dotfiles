@@ -537,6 +537,94 @@ console.log(JSON.stringify(result));
         self.assertEqual(calls.read_text().splitlines(), ['["workspaces", "-j"]'])
         self.assertFalse((self.root / "runtime" / "session.json").exists())
 
+    def delayed_backlog_environment(self, delay, spawn_descendant=False, fail_seed=False):
+        hyprctl = self.root / "hyprctl"
+        hyprctl.write_text("#!/bin/sh\nif [ \"$1\" = activeworkspace ]; then printf '{\"name\":\"Alpha\"}\\n'; else printf '[]\\n'; fi\n"); hyprctl.chmod(0o700)
+        bridge = self.root / "backlog-fixture"
+        ready, late = self.root / "seed-ready", self.root / "late-descendant-write"
+        bridge.write_text(f'''#!/usr/bin/env python3
+import os,sys,time,subprocess
+from pathlib import Path
+if sys.argv[1]=='configured':raise SystemExit(0)
+home=Path(sys.argv[sys.argv.index('--staging')+1])
+(home/'issues').mkdir()
+if {spawn_descendant!r}:
+ subprocess.Popen([sys.executable,'-c',"import signal,time;from pathlib import Path;signal.signal(signal.SIGTERM,signal.SIG_IGN);Path({str(ready.with_name('descendant-ready'))!r}).write_text('ready');time.sleep(2);Path({str(late)!r}).write_text('leaked')"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ while not Path({str(ready.with_name('descendant-ready'))!r}).exists():time.sleep(.01)
+Path({str(ready)!r}).write_text(__import__('json').dumps({{'streamId':os.environ['PROJECT_OBJECT_STREAM_ID'],'staging':str(home)}}))
+if {fail_seed!r}:raise SystemExit(1)
+time.sleep({delay!r})
+(home/'issues/seed-complete').write_text('complete')
+'''); bridge.chmod(0o700)
+        return {"PROJECT_OBJECT_ID": self.project_id, "PROJECT_OBJECT_STREAM_CLI": str(ROOT / "bin/project-picker-tui"), "PROJECT_OBJECT_BACKLOG": str(bridge), "PROJECT_PICKER_HYPRCTL": str(hyprctl), "PROJECT_OBJECT_RUNTIME_DIR": str(self.root / "runtime")}, ready, late
+
+    def test_stream_create_waits_for_delayed_seed_without_blocking_pi(self):
+        env, ready, _late = self.delayed_backlog_environment(6)
+        result = self.node('''
+const tools={};m.default({on:()=>{},registerTool:t=>tools[t.name]=t,registerCommand:()=>{}});
+let responsive=false;setTimeout(()=>{responsive=true;},10);
+const value=await tools.project_stream_create.execute('call',{name:'Cold records',scope:'Inspect only',initialTasks:['Inspect report'],useWorktree:false});
+console.log(JSON.stringify({value,responsive}));
+''', env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout); self.assertTrue(output['responsive'])
+        home = Path(output['value']['details']['streamHome'])
+        self.assertEqual((home/'issues/seed-complete').read_text(), 'complete')
+        self.assertTrue(ready.exists())
+
+    def test_stream_create_abort_waits_for_rollback_and_stops_seed_descendants(self):
+        import time
+        env, ready, late = self.delayed_backlog_environment(30, spawn_descendant=True)
+        expression = '''
+const tools={};m.default({on:()=>{},registerTool:t=>tools[t.name]=t,registerCommand:()=>{}});
+const controller=new AbortController();const {spawnSync}=await import('node:child_process');let pendingChecks;
+const poll=setInterval(()=>{if(fs.existsSync(__READY__)&&!pendingChecks){
+ const pending=JSON.parse(fs.readFileSync(__READY__,'utf8'));
+ const registryPath=`${process.env.PROJECT_OBJECT_DATA_DIR}/projects/${process.env.PROJECT_OBJECT_ID}/streams.json`;
+ const listed=fs.existsSync(registryPath)?JSON.parse(fs.readFileSync(registryPath,'utf8')).streams:[];
+ const probeEnv={...process.env,PROJECT_OBJECT_STREAM_ID:pending.streamId,PROJECT_BACKLOG_CONFIG:__CONFIG__,PROJECT_PICKER_KITTY:'/never-launch/kitty',PYTHONPATH:__LIB__};
+ const write=spawnSync('python3',[__BRIDGE__,'task','create','Independent write'],{env:probeEnv,encoding:'utf8'});
+ const open=spawnSync('python3',[__TERMINAL__,'--project-id',process.env.PROJECT_OBJECT_ID,'--stream-id',pending.streamId],{env:probeEnv,encoding:'utf8'});
+ pendingChecks={listed:listed.some(s=>s.id===pending.streamId),writeCode:write.status,writeError:write.stderr,openCode:open.status,openError:open.stderr};
+ controller.abort();
+}},10);
+const guard=setTimeout(()=>controller.abort(),3000);
+let failure='';try{await tools.project_stream_create.execute('call',{name:'Cancelled records',scope:'Inspect only',initialTasks:['Inspect report'],useWorktree:false},controller.signal);}catch(e){failure=e.message;}finally{clearInterval(poll);clearTimeout(guard);}
+console.log(JSON.stringify({failure,pendingChecks}));
+'''
+        config = self.root/'pending-settings.json'
+        config.write_text(json.dumps({'binary':'/never-run/backlog','scopes':[],'projects':[{'projectId':self.project_id,'ports':[25000,25099]}]}))
+        for key, value in {'READY':str(ready),'CONFIG':str(config),'LIB':str(ROOT/'lib'),'BRIDGE':str(ROOT.parent/'project-backlog/project-backlog.py'),'TERMINAL':str(ROOT/'bin/project-terminal')}.items():
+            expression=expression.replace('__'+key+'__',json.dumps(value))
+        result = self.node(expression, env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output=json.loads(result.stdout)
+        self.assertRegex(output['failure'].lower(), 'cancel')
+        checks=output['pendingChecks'];self.assertFalse(checks['listed'])
+        self.assertNotEqual(checks['writeCode'],0);self.assertIn('stream is missing or archived',checks['writeError'])
+        self.assertNotEqual(checks['openCode'],0);self.assertIn('missing or has invalid metadata',checks['openError'])
+        self.assertTrue(ready.exists(), 'Cancel after seeding started, not before the transaction')
+        registry=self.home/self.project_id/'streams.json'
+        self.assertTrue(not registry.exists() or json.loads(registry.read_text())['streams']==[])
+        self.assertEqual(list((self.home/self.project_id/'streams').iterdir()), [])
+        time.sleep(2.2)
+        self.assertFalse(late.exists(), 'No initializer descendant may outlive rollback and write afterward')
+
+    def test_failed_initializer_cannot_leave_a_redirected_sigterm_resistant_descendant(self):
+        import time
+        env, ready, late = self.delayed_backlog_environment(0, spawn_descendant=True, fail_seed=True)
+        result=self.node('''
+const tools={};m.default({on:()=>{},registerTool:t=>tools[t.name]=t,registerCommand:()=>{}});
+let failure='';try{await tools.project_stream_create.execute('call',{name:'Failed records',scope:'Inspect only',initialTasks:['Inspect report'],useWorktree:false});}catch(e){failure=e.message;}
+console.log(JSON.stringify({failure}));
+''',env)
+        self.assertEqual(result.returncode,0,result.stderr);self.assertTrue(json.loads(result.stdout)['failure'])
+        self.assertTrue(ready.exists())
+        registry=self.home/self.project_id/'streams.json'
+        self.assertTrue(not registry.exists() or json.loads(registry.read_text())['streams']==[])
+        self.assertEqual(list((self.home/self.project_id/'streams').iterdir()),[])
+        time.sleep(2.2);self.assertFalse(late.exists())
+
     def test_stream_scoped_session_creates_sibling_under_parent_project(self):
         current_stream_id = str(uuid.uuid4())
         current_stream_home = self.home / self.project_id / "streams" / current_stream_id

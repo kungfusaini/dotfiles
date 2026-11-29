@@ -436,6 +436,109 @@ class PickerTests(unittest.TestCase):
         saved = __import__("json").loads((self.picker.project_home(self.project) / "streams.json").read_text())
         self.assertEqual(saved["streams"][0]["id"], stream["id"])
 
+    def test_enabled_parent_templates_are_pointers_without_ambient_stream_inheritance(self):
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", "/fixture/bridge"), \
+             mock.patch.object(self.picker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run:
+            self.picker.initialize_project_home(self.project)
+        self.assertEqual(run.call_args.args[0], ["/fixture/bridge", "configured", "--project-id", self.project["id"]])
+        home = self.picker.project_home(self.project)
+        self.assertIn("project-backlog", (home / "TODO.md").read_text())
+        self.assertNotIn("## Now", (home / "TODO.md").read_text())
+        self.assertIn("Documents", (home / "NOTES.md").read_text())
+
+    def test_backlog_stream_seed_failure_rolls_back_registry_and_new_home(self):
+        self.picker.initialize_project_home(self.project)
+        registry = {"version": 1, "streams": []}
+        def run(args, *_positional, **kwargs):
+            if "prepare-stream" in args: raise subprocess.CalledProcessError(1, args)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", "/fixture/bridge"), \
+             mock.patch.object(self.picker, "live_workspace_exists", return_value=False), \
+             mock.patch.object(self.picker.subprocess, "run", side_effect=run), \
+             mock.patch.object(self.picker, "run_record_command", side_effect=run):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.picker.create_stream(self.project, registry, "Broken", scope="Research only", initial_tasks=["Inspect input"], use_worktree=False)
+        self.assertEqual(registry["streams"], [])
+        saved_registry = self.picker.project_home(self.project)/"streams.json"
+        self.assertTrue(not saved_registry.exists() or json.loads(saved_registry.read_text())["streams"] == [])
+        self.assertEqual(list((self.picker.project_home(self.project)/"streams").iterdir()), [])
+
+    def test_committed_scope_and_independent_reader_records_survive_late_failure(self):
+        self.picker.initialize_project_home(self.project)
+        self.picker.write_json_atomic(self.picker.REGISTRY_PATH, {"version": 1, "projects": [self.project]})
+        real_write = self.picker.write_json_atomic
+        def write(path, value):
+            real_write(path, value)
+            if path.name == 'streams.json':
+                home = self.picker.stream_home(self.project, value['streams'][-1])
+                (home/'independent-reader-record').write_text('must survive')
+                raise RuntimeError('simulated late cancellation after publication')
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", "/fixture/bridge"), \
+             mock.patch.object(self.picker, "live_workspace_exists", return_value=False), \
+             mock.patch.object(self.picker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '', '')), \
+             mock.patch.object(self.picker, "run_record_command"), \
+             mock.patch.object(self.picker, "write_json_atomic", side_effect=write):
+            stream = self.picker.create_stream(self.project, {"version": 1, "streams": []}, "Committed", scope="Inspect only", initial_tasks=["Inspect input"], use_worktree=False)
+        self.assertEqual((self.picker.stream_home(self.project, stream)/'independent-reader-record').read_text(), 'must survive')
+        self.assertEqual(json.loads((self.picker.project_home(self.project)/'streams.json').read_text())['streams'][0]['id'], stream['id'])
+
+    def test_uncertain_publication_retains_files_instead_of_deleting_possible_reader_work(self):
+        self.picker.initialize_project_home(self.project)
+        self.picker.write_json_atomic(self.picker.REGISTRY_PATH, {"version": 1, "projects": [self.project]})
+        def write(path, value):
+            path.write_text('invalid registry after publication attempt')
+            raise OSError('simulated publication failure')
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", "/fixture/bridge"), \
+             mock.patch.object(self.picker, "live_workspace_exists", return_value=False), \
+             mock.patch.object(self.picker.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '', '')), \
+             mock.patch.object(self.picker, "run_record_command"), \
+             mock.patch.object(self.picker, "write_json_atomic", side_effect=write):
+            with self.assertRaisesRegex(RuntimeError, 'uncertain; retained .* for recovery'):
+                self.picker.create_stream(self.project, {"version": 1, "streams": []}, "Uncertain", scope="Inspect only", initial_tasks=["Inspect input"], use_worktree=False)
+        homes=list((self.picker.project_home(self.project)/'streams').iterdir())
+        self.assertEqual(len(homes),1);self.assertTrue((homes[0]/'AGENTS.md').exists())
+
+    def test_backlog_policy_failure_does_not_silently_create_legacy_tasks(self):
+        self.picker.initialize_project_home(self.project)
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", "/fixture/bridge"), \
+             mock.patch.object(self.picker, "live_workspace_exists", return_value=False), \
+             mock.patch.object(self.picker.subprocess, "run", return_value=subprocess.CompletedProcess([], 2, "", "unavailable")):
+            with self.assertRaisesRegex(RuntimeError, "working-record policy"):
+                self.picker.create_stream(self.project, {"version": 1, "streams": []}, "Unavailable", use_worktree=False)
+        self.assertFalse((self.picker.project_home(self.project)/"streams.json").exists())
+
+    @unittest.skipUnless(os.environ.get("BACKLOG_TEST_BINARY"), "set BACKLOG_TEST_BINARY for future-stream records integration")
+    def test_future_stream_inherits_project_policy_and_seeds_real_scoped_issues(self):
+        import sys
+        self.picker.initialize_project_home(self.project)
+        self.picker.write_json_atomic(self.picker.REGISTRY_PATH, {"version": 1, "projects": [self.project]})
+        settings = self.root / "backlog-settings.json"
+        settings.write_text(json.dumps({"binary": os.environ["BACKLOG_TEST_BINARY"], "scopes": [], "projects": [{"projectId": self.project["id"], "ports": [16421, 16520]}]}))
+        wrapper = self.root / "project-backlog"
+        wrapper.write_text(f'#!{sys.executable}\nimport os,sys\nos.environ["PROJECT_BACKLOG_CONFIG"]={str(settings)!r}\nos.environ["PROJECT_OBJECT_DATA_DIR"]={str(self.picker.DATA_ROOT)!r}\nos.environ["PYTHONPATH"]={str(ROOT / "lib")!r}\nos.execv(sys.executable,[sys.executable,{str(ROOT.parent / "project-backlog/project-backlog.py")!r},*sys.argv[1:]])\n')
+        wrapper.chmod(0o700)
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", str(wrapper)), mock.patch.object(self.picker, "live_workspace_exists", return_value=False):
+            stream = self.picker.create_stream(self.project, {"version": 1, "streams": []}, "Future", scope="Research only; no implementation", initial_tasks=["Inspect the report", "-- Leading dash remains task text"], use_worktree=False)
+        home = self.picker.stream_home(self.project, stream)
+        env = {**os.environ, "PROJECT_OBJECT_ID": self.project["id"], "PROJECT_OBJECT_STREAM_ID": stream["id"]}
+        result = subprocess.check_output([str(wrapper), "task", "list", "--json"], env=env, text=True)
+        tasks = json.loads(result)["tasks"]
+        self.assertEqual({t["title"] for t in tasks}, {"Inspect the report", "-- Leading dash remains task text"})
+        self.assertTrue(all(t["status"] == "To Do" for t in tasks))
+        self.assertIn("project-backlog", (home / "AGENTS.md").read_text())
+        self.assertNotIn("Inspect the report", (home / "TODO.md").read_text())
+        self.assertFalse((home / "issues/.git").exists())
+        self.assertFalse((self.picker.project_home(self.project)/".backlog-ports.json").exists(), "Seeding is headless and does not allocate viewer ports")
+        subprocess.run([str(wrapper), "enabled"], env=env, check=True)
+        repository = self.make_git_repository("backlog-code")
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", str(wrapper)), mock.patch.object(self.picker, "live_workspace_exists", return_value=False):
+            code_stream = self.picker.create_stream(self.project, {"version": 1, "streams": []}, "Future Code", scope="Inspect source before proposing edits", initial_tasks=["Inspect source"], repository=str(repository))
+        self.assertFalse(Path(code_stream["worktree"]["directory"]).exists(), "Record setup must not prepare the lazy worktree")
+        code_env = {**env, "PROJECT_OBJECT_STREAM_ID": code_stream["id"]}
+        code_tasks = json.loads(subprocess.check_output([str(wrapper), "task", "list", "--json"], env=code_env, text=True))["tasks"]
+        self.assertEqual([t["title"] for t in code_tasks], ["Inspect source"])
+        self.assertEqual(len(json.loads(subprocess.check_output([str(wrapper), "task", "list", "--json"], env=env, text=True))["tasks"]), 2, "Sibling records remain isolated")
+
     def test_git_stream_records_worktree_immediately_and_prepares_it_lazily(self):
         repository = self.make_git_repository()
         project = {**self.project, "mainDirectory": str(repository)}

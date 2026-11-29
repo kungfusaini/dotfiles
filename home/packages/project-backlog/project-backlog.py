@@ -4,6 +4,8 @@ import argparse
 import fcntl
 import json
 import os
+import re
+import stat
 from pathlib import Path
 import subprocess
 import sys
@@ -14,7 +16,8 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 from project_object import (RegistryError, canonical_uuid, ensure_private_directory,
                             find_project, find_stream, project_home, read_registry,
-                            read_stream_registry_view, stream_home, stream_workspace_name)
+                            read_stream_registry, read_stream_registry_view, stream_home, stream_workspace_name,
+                            validate_project_name, write_json_atomic)
 
 
 def data_root():
@@ -31,15 +34,85 @@ def scope_key(scope):
 
 def select_scope(config, project_id=None, stream_id=None, key=None):
     if key:
+        canonical_uuid(key)
         matches = [s for s in config["scopes"] if scope_key(s) == key]
+        candidates = {(s["projectId"], s.get("streamId")) for s in matches}
+        if config.get("projects"):
+            registry, _ = read_registry(data_root() / "projects.json", data_root())
+            for policy in config["projects"]:
+                project = find_project(registry, project_id=policy["projectId"])
+                if not project:
+                    continue
+                if project["id"] == key:
+                    candidates.add((project["id"], None))
+                if find_stream(read_stream_registry_view(data_root(), project), stream_id=key):
+                    candidates.add((project["id"], key))
+        if len(candidates) > 1:
+            raise RuntimeError("Ambiguous Backlog instance")
+        if candidates:
+            return select_scope(config, *next(iter(candidates)))
     else:
         if project_id is None:
             project_id = os.environ.get("PROJECT_OBJECT_ID")
             stream_id = stream_id or os.environ.get("PROJECT_OBJECT_STREAM_ID") or None
         matches = [s for s in config["scopes"] if s["projectId"] == project_id and s.get("streamId") == stream_id]
+        policies = [p for p in config.get("projects", []) if p["projectId"] == project_id]
+        if len(policies) > 1:
+            raise RuntimeError("Ambiguous Backlog project configuration")
+        if not matches and policies:
+            canonical_uuid(project_id)
+            if stream_id:
+                canonical_uuid(stream_id, kind="Stream")
+            return {"projectId": project_id, "streamId": stream_id, "ports": policies[0]["ports"]}
     if len(matches) > 1:
         raise RuntimeError("Ambiguous Backlog scope configuration")
     return matches[0] if matches else None
+
+
+def unit(scope, viewer=False):
+    prefix = "project-backlog-viewer" if viewer else "project-backlog"
+    separator = "@" if "ports" in scope else "-"
+    return f"{prefix}{separator}{scope_key(scope)}.service"
+
+
+def with_port(config, scope):
+    """Reserve a stable instance port only on explicit viewer/server use, never a probe."""
+    if "port" in scope:
+        return scope
+    resolve(scope)
+    home = project_home(data_root(), scope["projectId"])
+    path = home / ".backlog-ports.json"
+    descriptor = os.open(home / ".backlog-ports.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "w") as lock:
+        metadata = os.fstat(lock.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1:
+            raise RuntimeError("Unsafe Backlog port lock")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        ports = {}
+        if path.exists() or path.is_symlink():
+            metadata = path.lstat()
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1:
+                raise RuntimeError("Unsafe Backlog port map")
+            value = json.loads(path.read_text())
+            if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("ports"), dict):
+                raise RuntimeError("Invalid Backlog port map")
+            ports = value["ports"]
+        low, high = scope["ports"]
+        for key, port in ports.items():
+            canonical_uuid(key)
+            if type(port) is not int or not low <= port <= high:
+                raise RuntimeError("Backlog port map is outside its configured range")
+        if len(set(ports.values())) != len(ports):
+            raise RuntimeError("Duplicate Backlog ports")
+        key = scope_key(scope)
+        if key not in ports:
+            reserved = set(ports.values()) | {s["port"] for s in config["scopes"]}
+            port = next((p for p in range(low, high + 1) if p not in reserved), None)
+            if port is None:
+                raise RuntimeError("Backlog project port range is exhausted")
+            ports[key] = port
+            write_json_atomic(path, {"version": 1, "ports": ports})
+        return {**scope, "port": ports[key]}
 
 
 def resolve(scope):
@@ -77,6 +150,10 @@ def environment(store):
 
 def ensure_store(config, scope):
     home, name = resolve(scope)
+    return initialize_store(config, home, name)
+
+
+def initialize_store(config, home, name):
     store = home / "issues"
     ensure_private_directory(store)
     lock_fd = os.open(store / ".init.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -90,6 +167,37 @@ def ensure_store(config, scope):
                             "--integration-mode", "none", "--auto-open-browser", "false"],
                            cwd=store, env=environment(store), stdout=sys.stderr, check=True, timeout=30)
     return store, name
+
+
+def prepare_stream(config, args):
+    """Initializer-only access to an unpublished canonical staging directory."""
+    parser = argparse.ArgumentParser()
+    for option in ("project-id", "stream-id", "name", "staging", "tasks-json"):
+        parser.add_argument("--" + option, required=True)
+    options = parser.parse_args(args)
+    project_id = canonical_uuid(options.project_id)
+    stream_id = canonical_uuid(options.stream_id, kind="Stream")
+    if not select_scope(config, project_id, stream_id):
+        raise RuntimeError("Backlog is not configured for this future stream")
+    home, project_name = resolve({"projectId": project_id})
+    registry, _ = read_registry(data_root() / "projects.json", data_root())
+    project = find_project(registry, project_id=project_id)
+    if any(s["id"] == stream_id for s in read_stream_registry(data_root(), project)["streams"]):
+        raise RuntimeError("Initializer cannot target a registered stream")
+    staging = Path(options.staging)
+    if staging.parent != home / "streams" or not re.fullmatch(rf"\.{stream_id}\.creating-[0-9]+-[0-9]+", staging.name):
+        raise RuntimeError("Initializer requires the canonical unpublished staging path")
+    for directory in (staging.parent, staging):
+        if directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != os.getuid():
+            raise RuntimeError("Unsafe stream staging directory")
+    name = validate_project_name(options.name)
+    tasks = json.loads(options.tasks_json)
+    if not isinstance(tasks, list) or len(tasks) > 10 or any(not isinstance(t, str) or not t.strip() or len(t) > 1000 or "\n" in t or "\r" in t for t in tasks):
+        raise RuntimeError("Invalid initial stream tasks")
+    store, _ = initialize_store(config, staging, stream_workspace_name(project_name, name))
+    for task in tasks:
+        subprocess.run([config["binary"], "task", "create", "--plain", "-a", "", "--", task],
+                       cwd=store, env=environment(store), check=True, capture_output=True, text=True, timeout=30)
 
 
 def project_name(config, store):
@@ -128,8 +236,9 @@ def viewer_exists(name, display_name):
 
 def show(config, scope):
     # Run by a oneshot user service, not under another workspace's terminal ancestry.
+    scope = with_port(config, scope)
     store, name = ensure_store(config, scope)
-    subprocess.run(["systemctl", "--user", "start", f"project-backlog-{scope_key(scope)}.service"], check=True, timeout=35)
+    subprocess.run(["systemctl", "--user", "start", unit(scope)], check=True, timeout=35)
     display_name = project_name(config, store)
     deadline = time.monotonic() + 10
     live_name = api_project_name(scope)
@@ -140,7 +249,7 @@ def show(config, scope):
         live_name = api_project_name(scope)
     if live_name != display_name:
         # Upstream caches projectName; reload only our server after a settings edit.
-        subprocess.run(["systemctl", "--user", "restart", f"project-backlog-{scope_key(scope)}.service"], check=True, timeout=35)
+        subprocess.run(["systemctl", "--user", "restart", unit(scope)], check=True, timeout=35)
         deadline = time.monotonic() + 10
         while api_project_name(scope) != display_name:
             if time.monotonic() >= deadline:
@@ -163,6 +272,9 @@ def main():
     os.umask(0o077)
     config = settings()
     args = sys.argv[1:]
+    if args[:1] == ["prepare-stream"]:
+        prepare_stream(config, args[1:])
+        return
     if args and args[0] in ("serve", "show"):
         parser = argparse.ArgumentParser()
         parser.add_argument("--scope", required=True)
@@ -173,16 +285,20 @@ def main():
         if args[0] == "show":
             show(config, scope)
             return
+        scope = with_port(config, scope)
         store, _ = ensure_store(config, scope)
         os.chdir(store)
         os.execve(config["binary"], [config["binary"], "browser", "--host", "127.0.0.1", "--port", str(scope["port"]), "--no-open"], environment(store))
-    if args and args[0] in ("open", "enabled"):
+    if args and args[0] in ("open", "enabled", "configured"):
         parser = argparse.ArgumentParser()
         parser.add_argument("--project-id")
         parser.add_argument("--stream-id")
         parser.add_argument("--if-enabled", action="store_true")
         options = parser.parse_args(args[1:])
         scope = select_scope(config, options.project_id, options.stream_id)
+        if args[0] == "configured":
+            # Policy only: stream creation checks this before publishing its new UUID.
+            raise SystemExit(0 if scope else 1)
         if args[0] == "enabled":
             # Exit 1 means opt-out; exit 2 means configured but unavailable.
             # This probe must not create a store or start any service.
@@ -201,7 +317,7 @@ def main():
         if not scope:
             raise RuntimeError("Backlog is not enabled for this scope")
         resolve(scope)
-        subprocess.run(["systemctl", "--user", "start", f"project-backlog-viewer-{scope_key(scope)}.service"], check=True, timeout=75)
+        subprocess.run(["systemctl", "--user", "start", unit(scope, viewer=True)], check=True, timeout=75)
         return
     scope = select_scope(config)
     if not scope:
@@ -219,4 +335,4 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError, KeyError, RuntimeError, RegistryError, subprocess.SubprocessError) as error:
         print(f"project-backlog: {error}", file=sys.stderr)
-        raise SystemExit(2 if sys.argv[1:2] == ["enabled"] else 1) from error
+        raise SystemExit(2 if sys.argv[1:2] in (["enabled"], ["configured"]) else 1) from error

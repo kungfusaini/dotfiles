@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest import mock
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT.parent / "project-object" / "lib"))
@@ -59,6 +60,87 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(home, self.stream_home)
         self.assertEqual(name, "Alpha · Work")
         self.assertNotEqual(home, Path(self.project["mainDirectory"]))
+
+    def project_policy(self):
+        self.config["projects"] = [{"projectId": self.project_id, "ports": [16421, 16430]}]
+        self.config["scopes"] = []
+        return bridge.select_scope(self.config)
+
+    def test_project_policy_covers_parent_and_future_stream_but_not_other_projects(self):
+        selected = self.project_policy()
+        self.assertEqual(selected["streamId"], self.stream_id)
+        self.assertEqual(bridge.select_scope(self.config, self.project_id)["streamId"], None)
+        future = str(uuid.uuid4())
+        self.assertEqual(bridge.select_scope(self.config, self.project_id, future)["streamId"], future)
+        with self.assertRaisesRegex(RuntimeError, "missing or archived"):
+            bridge.resolve(bridge.select_scope(self.config, self.project_id, future))
+        self.assertIsNone(bridge.select_scope(self.config, str(uuid.uuid4())))
+        self.assertEqual(bridge.select_scope(self.config, key=self.stream_id), selected)
+        self.assertEqual(bridge.select_scope(self.config, key=self.project_id)["streamId"], None)
+        self.assertFalse((self.home / ".backlog-ports.json").exists())
+        self.assertFalse((self.stream_home / "issues").exists())
+        self.config["scopes"] = [self.scope]
+        self.assertEqual(bridge.select_scope(self.config), self.scope, "Explicit legacy scope retains its port and unit")
+
+    def test_service_instance_keys_reject_cross_project_and_root_stream_collisions(self):
+        self.project_policy()
+        other_id = str(uuid.uuid4()); other = {"id": other_id, "name": "Beta", "mainDirectory": str(self.root)}
+        other_home = self.data / "projects" / other_id
+        (other_home / "streams" / self.stream_id).mkdir(parents=True)
+        (other_home / "streams.json").write_text(json.dumps({"version": 1, "streams": [{"id": self.stream_id, "name": "Collision"}]}))
+        (self.data / "projects.json").write_text(json.dumps({"version": 1, "projects": [self.project, other]}))
+        self.config["projects"].append({"projectId": other_id, "ports": [16521, 16530]})
+        self.config["scopes"] = [self.scope]
+        with self.assertRaisesRegex(RuntimeError, "Ambiguous Backlog instance"):
+            bridge.select_scope(self.config, key=self.stream_id)
+        self.stream["id"] = self.project_id
+        self.write_registry()
+        with self.assertRaisesRegex(RuntimeError, "Ambiguous Backlog instance"):
+            bridge.select_scope(self.config, key=self.project_id)
+
+    def test_dynamic_ports_are_stable_serialized_and_distinct(self):
+        selected = self.project_policy()
+        parent = bridge.select_scope(self.config, self.project_id)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            allocated = list(pool.map(lambda s: bridge.with_port(self.config, s), [selected, parent] * 4))
+        self.assertEqual(len({s["port"] for s in allocated}), 2)
+        port = bridge.with_port(self.config, selected)["port"]
+        self.assertTrue(all(s["port"] == port for s in allocated if s["streamId"]))
+        self.assertEqual(bridge.unit(selected), f"project-backlog@{self.stream_id}.service")
+        self.assertEqual(bridge.unit(parent, viewer=True), f"project-backlog-viewer@{self.project_id}.service")
+        self.assertEqual((self.home / ".backlog-ports.json").stat().st_mode & 0o777, 0o600)
+        self.assertFalse((self.stream_home / "issues").exists(), "Allocation alone does not create records")
+
+    def test_port_map_rejects_links_corruption_duplicates_and_exhaustion(self):
+        selected = self.project_policy(); path = self.home / ".backlog-ports.json"
+        outside = self.root / "outside.json"; outside.write_text('{}')
+        path.symlink_to(outside)
+        with self.assertRaisesRegex(RuntimeError, "Unsafe"):
+            bridge.with_port(self.config, selected)
+        self.assertEqual(outside.read_text(), '{}'); path.unlink()
+        for value in [[], {"version": 1, "ports": {self.project_id: 0}}, {"version": 1, "ports": {self.project_id: 16421, self.stream_id: 16421}}]:
+            path.write_text(json.dumps(value))
+            with self.assertRaises(RuntimeError): bridge.with_port(self.config, selected)
+        selected["ports"] = [16421, 16421]
+        path.write_text(json.dumps({"version": 1, "ports": {self.project_id: 16421}}))
+        with self.assertRaisesRegex(RuntimeError, "exhausted"): bridge.with_port(self.config, selected)
+
+    def test_project_readiness_and_configuration_probes_never_create_state(self):
+        self.project_policy()
+        with mock.patch.object(bridge, "settings", return_value=self.config):
+            for command, status in [("configured", 0), ("enabled", None)]:
+                with mock.patch.object(sys, "argv", ["project-backlog", command]):
+                    if status is None:
+                        with self.assertRaisesRegex(RuntimeError, "not been initialized"): bridge.main()
+                    else:
+                        with self.assertRaises(SystemExit) as result: bridge.main()
+                        self.assertEqual(result.exception.code, status)
+        self.assertFalse((self.home / ".backlog-ports.json").exists())
+        self.assertFalse((self.home / ".backlog-ports.lock").exists())
+        self.assertFalse((self.stream_home / "issues").exists())
+        self.stream["archivedAt"] = "2026-01-01T00:00:00Z"; self.write_registry()
+        self.assertIsNone(bridge.select_scope(self.config, key=self.stream_id))
+        with self.assertRaisesRegex(RuntimeError, "missing or archived"): bridge.resolve(bridge.select_scope(self.config))
 
     def test_archived_scope_is_rejected(self):
         self.stream["archivedAt"] = "2026-01-01T00:00:00Z"
@@ -150,6 +232,33 @@ class ScopeTests(unittest.TestCase):
         with mock.patch.object(bridge, "settings", return_value=self.config), mock.patch.object(sys, "argv", ["project-backlog", "open", "--if-enabled", "--project-id", str(uuid.uuid4())]), mock.patch.object(bridge.subprocess, "run") as run:
             bridge.main()
         run.assert_not_called()
+
+    def test_initializer_rejects_registered_foreign_and_unsafe_staging_before_mutation(self):
+        self.project_policy()
+        future=str(uuid.uuid4());staging=self.home/'streams'/f'.{future}.creating-123-456';staging.mkdir()
+        def args(stream=future, path=staging, project=None, tasks='[]'):
+            return ['--project-id',project or self.project_id,'--stream-id',stream,'--name','Future','--staging',str(path),'--tasks-json',tasks]
+        with mock.patch.object(bridge.subprocess,'run') as run:
+            for argv in [args(stream=self.stream_id),args(project=str(uuid.uuid4())),args(path=self.root),args(tasks='["bad\\nline"]')]:
+                with self.assertRaises((RuntimeError,ValueError)):bridge.prepare_stream(self.config,argv)
+            staging.rmdir();staging.symlink_to(self.root,target_is_directory=True)
+            with self.assertRaisesRegex(RuntimeError,'Unsafe'):bridge.prepare_stream(self.config,args())
+        run.assert_not_called()
+        self.assertFalse((self.stream_home/'issues').exists())
+
+    @unittest.skipUnless(os.environ.get("BACKLOG_TEST_BINARY"), "set BACKLOG_TEST_BINARY for unpublished initialization")
+    def test_real_initializer_seeds_only_unpublished_staging_and_ordinary_access_rejects_it(self):
+        self.project_policy()
+        future=str(uuid.uuid4());staging=self.home/'streams'/f'.{future}.creating-123-456';staging.mkdir()
+        before=(self.home/'streams.json').read_bytes()
+        bridge.prepare_stream(self.config,['--project-id',self.project_id,'--stream-id',future,'--name','Future','--staging',str(staging),'--tasks-json','["Inspect report"]'])
+        result=subprocess.check_output([self.config['binary'],'task','list','--json'],env=bridge.environment(staging/'issues'),text=True)
+        self.assertEqual([t['title'] for t in json.loads(result)['tasks']],['Inspect report'])
+        self.assertEqual((self.home/'streams.json').read_bytes(),before)
+        self.assertIsNone(bridge.select_scope(self.config,key=future))
+        with self.assertRaisesRegex(RuntimeError,'missing or archived'):bridge.resolve(bridge.select_scope(self.config,self.project_id,future))
+        self.assertFalse((self.home/'streams'/future).exists())
+        self.assertFalse((self.home/'.backlog-ports.json').exists())
 
     @unittest.skipUnless(os.environ.get("BACKLOG_TEST_BINARY"), "set BACKLOG_TEST_BINARY for real server fixture")
     def test_real_server_and_editable_name_readiness(self):

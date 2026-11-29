@@ -46,7 +46,7 @@ const StreamCreateParameters = {
       type: "array",
       minItems: 1,
       maxItems: 10,
-      description: "Concrete initial work for the stream's TODO.md. Use plain single-line task text.",
+      description: "Concrete initial work for the stream's selected task store (scoped Backlog or legacy TODO.md). Use plain single-line task text.",
       items: { type: "string", minLength: 1, maxLength: 1000 },
     },
   },
@@ -935,6 +935,33 @@ export function backlogCatchupState(project: ProjectContext, stream?: StreamCont
   }
 }
 
+async function createStreamProcess(executable: string, args: string[], signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new Error("Stream creation cancelled before launch");
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let output = "", error = "", interruption = "";
+    const stop = (reason: string) => { interruption ||= reason; child.kill("SIGTERM"); };
+    const abort = () => stop("Stream creation cancelled");
+    // Cold filesystem initialization plus up to ten bounded seed commands no
+    // longer fit the old five-second deadline. Cancellation waits for rollback.
+    const timer = setTimeout(() => stop("Stream creation exceeded its ten-minute deadline"), 600_000);
+    const cleanup = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); };
+    child.stdout.setEncoding("utf8").on("data", (text: string) => {
+      output = (output + text).slice(0, MAX_REGISTRY_BYTES + 1);
+      if (output.length > MAX_REGISTRY_BYTES) stop("Stream creation returned excessive output");
+    });
+    child.stderr.setEncoding("utf8").on("data", (text: string) => { error = (error + text).slice(-MAX_REGISTRY_BYTES); });
+    child.once("error", (failure) => { cleanup(); reject(failure); });
+    child.once("close", (code, killedBy) => {
+      cleanup();
+      if (code === 0) resolve(output); // A completed transaction wins a late cancellation.
+      else reject(new Error(error.trim() || interruption || `Stream creation exited ${code ?? killedBy}; check the picker before retrying`));
+    });
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+  });
+}
+
 export default function projectObjectExtension(pi: ExtensionAPI) {
   let resolution: Resolution = {};
   let startupWorklog = "";
@@ -1091,11 +1118,11 @@ export default function projectObjectExtension(pi: ExtensionAPI) {
   pi.registerTool({
     name: "project_stream_create",
     label: "Create project stream",
-    description: "Create and register a ready-to-use Project Object stream under the attached project so it appears in the project picker. Git-backed streams receive a shared isolated worktree, prepared lazily on first open; pass repository when a project contains multiple Git repositories, or set useWorktree false only for explicitly non-code work. A stream-scoped session creates a sibling under its parent project. Use this whenever the user asks for a stream under this project, a picker stream, or a project workspace. Never substitute the Git workstream skill. Derive a concise AGENTS.md scope and concrete initial TODO.md tasks from the user's request. NOTES.md remains blank. This does not open the stream workspace or launch an agent.",
+    description: "Create and register a ready-to-use Project Object stream under the attached project so it appears in the project picker. Git-backed streams receive a shared isolated worktree, prepared lazily on first open; pass repository when a project contains multiple Git repositories, or set useWorktree false only for explicitly non-code work. A stream-scoped session creates a sibling under its parent project. Use this whenever the user asks for a stream under this project, a picker stream, or a project workspace. Never substitute the Git workstream skill. Derive a concise AGENTS.md scope and concrete initial tasks from the user's request. Work uses the scope's selected store (Backlog or legacy TODO.md); no substantive notes are created. This does not open the stream workspace or launch an agent.",
     promptSnippet: "Create Project Object streams that appear under the attached project in the picker.",
     promptGuidelines: ["For a stream under the attached project or in the picker, use project_stream_create rather than the Git workstream skill. Bind Git-backed streams to a repository; useWorktree=false is only for explicitly non-code work."],
     parameters: StreamCreateParameters,
-    async execute(_toolCallId, parameters) {
+    async execute(_toolCallId, parameters, signal) {
       if (!resolution.project && !resolution.error) resolution = resolveProject();
       if (resolution.error) throw new Error(`Project context error: ${resolution.error}`);
       const project = resolution.project;
@@ -1112,11 +1139,7 @@ export default function projectObjectExtension(pi: ExtensionAPI) {
         ];
         if (parameters.repository) arguments_.push("--repository", parameters.repository);
         if (parameters.useWorktree === false) arguments_.push("--no-worktree");
-        output = execFileSync(executable, arguments_, {
-          encoding: "utf8",
-          stdio: ["ignore", "pipe", "pipe"],
-          timeout: 5000,
-        });
+        output = await createStreamProcess(executable, arguments_, signal);
       } catch (error) {
         const failure = error as Error & { stderr?: Buffer | string };
         const stderr = String(failure.stderr || "").trim();
