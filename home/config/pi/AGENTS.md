@@ -27,6 +27,10 @@ These instructions apply to every Pi session. Project, stream, and repository in
 
 Use direct inspection and existing tools to establish the simplest safe path before building custom orchestration. Prove unfamiliar operational steps through bounded, approved execution before generalizing them. When something fails, obtain the actual failure evidence and diagnose the cause before adding machinery. Keep tooling proportional to the user’s goal; preparation and passing tests are not substitutes for completing it.
 
+## Working records
+
+Where scope guidance selects `project-backlog`, check relevant issues and documents before work, and keep status, blockers and verified results current. Use the scoped wrapper. Keep uncommitted ideas in Drafts and developed notes in Documents; don’t duplicate records into retired files or make Sumeet maintain tickets.
+
 ## Preferences, testing and evidence
 
 - Treat ideas and preferences as scoped, revisable guidance unless explicitly stated as hard requirements. Keep later revisions in mind without weakening safety or approval boundaries.
