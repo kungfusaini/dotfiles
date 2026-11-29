@@ -1,75 +1,44 @@
 ---
 name: to-spec
-description: "Turn the current conversation into a spec and publish it to the project issue tracker: no interview, just synthesis of what you've already discussed."
+description: "Turn the current conversation into a concise local spec and a few linked, agent-maintained issues. Synthesize existing understanding; do not interview again or implement."
 disable-model-invocation: true
+license: MIT
 ---
 
-This skill takes the current conversation context and codebase understanding and produces a spec. Do NOT interview the user; just synthesize what you already know.
+Synthesize what the conversation already established. Do not start another interview or require upstream tracker setup. This command prepares records, not code: saving a spec or issues does not authorize implementation. Follow normal approval and privacy boundaries.
 
-The issue tracker and triage label vocabulary should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
+## Capture the understanding
 
-## Process
+Use existing project vocabulary and relevant repository facts. Inspect missing facts read-only when needed, without turning synthesis into a new research project. Do not ask the user to choose testing seams or repeat decisions already discussed.
 
-1. Explore the repo to understand the current state of the codebase, if you haven't already. Use the project's domain glossary vocabulary throughout the spec, and respect any ADRs in the area you're touching.
+Write a short spec with only the sections that help:
 
-2. Sketch out the seams at which you're going to test the feature. Existing seams should be preferred to new ones. Use the highest seam possible. If new seams are needed, propose them at the highest point you can. The fewer seams across the codebase, the better - the ideal number is one.
+- **Goal:** the intended outcome and why it matters.
+- **Agreed scope:** requirements and constraints actually accepted, separate from suggestions.
+- **Acceptance:** a few observable outcomes and how to check them; mark unconfirmed testing approaches as proposals.
+- **Open questions and deferred work:** unresolved choices, assumptions, experiments needed, and what is outside this milestone.
 
-Check with the user that these seams match their expectations.
+Keep the larger vision distinct from the next milestone. Preserve consequential details, negative requirements and explicit deferrals; do not turn uncertainty into a decision. Use a source conversation reference when available, not a transcript dump. No exhaustive user-story list or mandatory architecture template.
 
-3. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
+## Save in the attached scope
 
-<spec-template>
+Use `project-backlog`, not raw `backlog`, to keep records in the attached project's or stream's private store. Check existing tasks and documents before creating anything:
 
-## Problem Statement
+```sh
+project-backlog task list --plain
+project-backlog doc list --plain
+```
 
-The problem that the user is facing, from the user's perspective.
+If the helper is unavailable or the attached scope is not enabled, return the spec draft in the conversation and explain that it was not saved. Likewise, do not save another project's work into this scope as a substitute. Do not enable a tracker, change scope, or fall back to repository files or an external service.
 
-## Solution
+For an enabled, appropriate scope, use command help as needed. Create a specification document with `project-backlog doc create "Title" --type specification`, then save its body with `project-backlog doc update <doc-id> --content <markdown>`. Reuse a matching existing spec instead of creating a duplicate; read it before updating and preserve unrelated content. Use actual CLI-returned IDs and paths, never guessed ones.
 
-The solution to the problem, from the user's perspective.
+## Leave useful work for agents
 
-## User Stories
+Create only the few issues the agreed scope supports. Each should describe a small, independently verifiable outcome with a few acceptance criteria. Link each issue to the saved spec using `--doc <saved-document-path>`. Add dependencies only where one outcome genuinely blocks another, using returned issue IDs. Keep new issues in **To Do**; do not assign, start, or implement them.
 
-A LONG, numbered list of user stories. Each user story should be in the format of:
+If the work is not yet buildable, say so. Keep unknowns in the spec; a bounded investigation or prototype may be the next issue instead of speculative implementation tickets. Do not invent tasks just to fill a list. Reuse relevant existing issues rather than duplicating them, and do not rewrite unrelated tasks or migrate `TODO.md`.
 
-1. As an <actor>, I want a <feature>, so that <benefit>
+Record the resulting issue IDs in the spec. Confirm the saved records through the CLI. If a write fails, report what was actually saved and what remains; inspect before retrying to avoid duplicates.
 
-<user-story-example>
-1. As a mobile bank customer, I want to see balance on my accounts, so that I can make better informed decisions about my spending
-</user-story-example>
-
-This list of user stories should be extremely extensive and cover all aspects of the feature.
-
-## Implementation Decisions
-
-A list of implementation decisions that were made. This can include:
-
-- The modules that will be built/modified
-- The interfaces of those modules that will be modified
-- Technical clarifications from the developer
-- Architectural decisions
-- Schema changes
-- API contracts
-- Specific interactions
-
-Do NOT include specific file paths or code snippets. They may end up being outdated very quickly.
-
-Exception: if a prototype produced a snippet that encodes a decision more precisely than prose can (state machine, reducer, schema, type shape), inline it within the relevant decision and note briefly that it came from a prototype. Trim to the decision-rich parts, not a working demo, just the important bits.
-
-## Testing Decisions
-
-A list of testing decisions that were made. Include:
-
-- A description of what makes a good test (only test external behavior, not implementation details)
-- Which modules will be tested
-- Prior art for the tests (i.e. similar types of tests in the codebase)
-
-## Out of Scope
-
-A description of the things that are out of scope for this spec.
-
-## Further Notes
-
-Any further notes about the feature.
-
-</spec-template>
+End with a brief summary of the saved spec and issues, or the unsaved draft. No additional grilling, automatic implementation, or requirement that Sumeet administer the tickets.
