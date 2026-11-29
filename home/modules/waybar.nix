@@ -1,6 +1,13 @@
 { micStatusWaybar, pkgs, platformProfileWaybar, ... }:
 
 let
+  audioOutputPicker = pkgs.writeShellApplication {
+    name = "audio-output-picker";
+    runtimeInputs = with pkgs; [ python3 pulseaudio wofi libnotify ];
+    text = ''
+      exec python3 ${../scripts/desktop/audio-output-picker.py} "$@"
+    '';
+  };
   notificationMode = pkgs.writeShellApplication {
     name = "dnd-waybar";
     runtimeInputs = with pkgs; [ mako gnugrep procps util-linux ];
@@ -9,7 +16,7 @@ let
   baseWaybarConfig = builtins.fromJSON (builtins.readFile ../config/waybar/config);
   waybarConfig = baseWaybarConfig // {
     pulseaudio = baseWaybarConfig.pulseaudio // {
-      on-click = "${pkgs.pavucontrol}/bin/pavucontrol --tab=3";
+      on-click = "${audioOutputPicker}/bin/audio-output-picker";
       tooltip-format = "{desc}\nClick to choose an audio output";
     };
     "custom/dnd" = baseWaybarConfig."custom/dnd" // {
