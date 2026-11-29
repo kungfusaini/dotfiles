@@ -105,6 +105,11 @@ in
     source = ../config/pi/skills/grill-me;
     recursive = true;
   };
+  # Matt Pocock's to-spec skill, vendored from bbadaa631c37af594e5a05c9cefacd9956136b18.
+  xdg.configFile."pi/agent/skills/to-spec" = {
+    source = ../config/pi/skills/to-spec;
+    recursive = true;
+  };
   xdg.configFile."pi/agent/skills/nanogpt/SKILL.md".source = ../config/pi/skills/nanogpt/SKILL.md;
   xdg.configFile."pi/agent/skills/workstream/SKILL.md".source = ../config/pi/skills/workstream/SKILL.md;
   xdg.configFile."pi/agent/skills/browser/SKILL.md".source = ../config/pi/skills/browser/SKILL.md;
