@@ -184,7 +184,7 @@ class ProjectWorkspaceRow(Gtk.ListBoxRow):
 
 
 class StreamRow(Gtk.ListBoxRow):
-    def __init__(self, project, stream, state, working=False, archive=None):
+    def __init__(self, project, stream, state, working=False):
         super().__init__()
         self.project = project
         self.stream = stream
@@ -205,12 +205,7 @@ class StreamRow(Gtk.ListBoxRow):
         name.set_hexpand(True)
         content.append(name)
         content.append(workspace_indicator(state, working))
-        button = Gtk.Button(label="Archive")
-        button.add_css_class("flat")
-        button.set_tooltip_text("Archive stream (a): snapshot and close its workspace; retain history and worktree")
-        button.set_valign(Gtk.Align.CENTER)
-        button.connect("clicked", lambda _button: archive(self))
-        content.append(button)
+        self.set_tooltip_text("a — Archive stream: confirm snapshot and workspace closure; retain history and worktree")
         self.set_child(content)
 
 
@@ -1199,7 +1194,6 @@ class PickerApplication(Adw.Application):
                         stream,
                         stream_state,
                         working=stream["id"] in working_stream_ids,
-                        archive=self.request_archive_project,
                     ))
         return values
 

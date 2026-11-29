@@ -56,7 +56,7 @@ Picker controls:
 - `Ctrl+Shift+N` — create a stream under the selected project
 - `r` — resume the selected stream’s latest Pi chat
 - `x` — safely close the selected explicit workspace row after confirmation
-- `a` — archive the selected stream or project header after confirmation. Streams also have a visible **Archive** button with a tooltip. Stream archiving snapshots and closes only that workspace (including running agents), retaining artifacts, history, Pi sessions, and managed worktrees/branches; project archiving closes its project and stream workspaces. Cancel is the default.
+- `a` — archive the selected stream or project header after confirmation. Stream rows expose the shortcut in their hover tooltip, without an archive button or icon. Stream archiving snapshots and closes only that workspace (including running agents), retaining artifacts, history, Pi sessions, and managed worktrees/branches; project archiving closes its project and stream workspaces. Cancel is the default.
 - `Esc` — leave search or close the picker
 
 ### Picker briefing protocol

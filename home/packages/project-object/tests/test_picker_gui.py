@@ -211,12 +211,11 @@ class PickerGuiSourceTests(unittest.TestCase):
             session={}, expanded_project_ids={"project"}, agent_activity={},
             context_key=lambda project, stream=None: (project["id"], stream["id"] if stream else None),
             stream_items=lambda project, registry: [(good, "closed")],
-            request_archive_project=mock.Mock(),
         )
         rows = namespace["list_rows"](app)
         self.assertEqual(len(rows), 4)
         namespace["StreamRegistryErrorRow"].assert_called_once_with(error)
-        namespace["StreamRow"].assert_called_once_with(project, good, "closed", working=False, archive=app.request_archive_project)
+        namespace["StreamRow"].assert_called_once_with(project, good, "closed", working=False)
         self.assertEqual(namespace["ProjectRow"].call_args.kwargs["errors"], [error])
 
     def test_project_and_stream_creation_shortcuts_are_visible(self):
@@ -383,9 +382,8 @@ class PickerGuiSourceTests(unittest.TestCase):
             def set_valign(self, value): pass
             def set_hexpand(self, value): pass
             def start(self): self.spinning = True
-            def connect(self, signal, callback): self.callback = callback
         class Spinner(Widget): pass
-        gtk = SimpleNamespace(ListBoxRow=Widget, Box=Widget, Label=Widget, Button=Widget, Spinner=Spinner,
+        gtk = SimpleNamespace(ListBoxRow=Widget, Box=Widget, Label=Widget, Spinner=Spinner,
                               Orientation=SimpleNamespace(HORIZONTAL=0), Align=SimpleNamespace(CENTER=0))
         names = {"working_spinner", "workspace_indicator", "ProjectRow", "ProjectWorkspaceRow", "StreamRow"}
         nodes = [copy.deepcopy(node) for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names]
@@ -409,16 +407,12 @@ class PickerGuiSourceTests(unittest.TestCase):
             for state in ("closed", "open", "current"):
                 for working in (False, True):
                     args = (project, {"name": "Stream"}, state) if name == "StreamRow" else (project, state)
-                    archive = mock.Mock()
-                    row = namespace[name](*args, working=working, **({"archive": archive} if name == "StreamRow" else {}))
+                    row = namespace[name](*args, working=working)
                     self.assertIn("project-name", row.children[0].children[0].classes)
                     if name == "StreamRow":
-                        button = row.children[0].children[-1]
-                        self.assertEqual(button.props["label"], "Archive")
-                        self.assertIn("Archive stream (a)", button.tooltip)
-                        button.callback(button)
-                        archive.assert_called_once_with(row)
-                    indicator = row.children[0].children[-2 if name == "StreamRow" else -1]
+                        self.assertIn("a — Archive stream", row.tooltip)
+                        self.assertEqual(len(row.children[0].children), 2)  # Name + status only; no action button/icon.
+                    indicator = row.children[0].children[-1]
                     self.assertEqual(isinstance(indicator, Spinner), working and state != "closed")
                     if isinstance(indicator, Spinner):
                         self.assertTrue(indicator.spinning)
