@@ -106,6 +106,32 @@ class PickerTests(unittest.TestCase):
         enter.assert_called_once()
         self.assertEqual(subprocess.check_output(["git", "-C", directory, "branch", "--show-current"], text=True).strip(), "")
 
+    def test_backlog_opens_only_on_first_workspace_entry_and_is_optional(self):
+        success = mock.Mock(returncode=0)
+        stream = {"id": str(uuid.uuid4()), "name": "Work"}
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", "/test/project-backlog"), \
+             mock.patch.object(self.picker, "active_workspace_name", return_value="before"), \
+             mock.patch.object(self.picker, "live_workspace_exists", return_value=False), \
+             mock.patch.object(self.picker, "run", return_value=success), \
+             mock.patch.object(self.picker, "write_json_atomic"), \
+             mock.patch.object(self.picker.subprocess, "run", return_value=success) as launch:
+            self.picker.enter_workspace(self.project, self.session, False, stream=stream)
+            self.picker.enter_workspace(self.project, self.session, False, stream=stream)
+        launch.assert_called_once()
+        self.assertEqual(launch.call_args.args[0], ["/test/project-backlog", "open", "--if-enabled", "--project-id", self.project["id"], "--stream-id", stream["id"]])
+
+    def test_backlog_failure_does_not_roll_back_open_scope(self):
+        with mock.patch.object(self.picker, "PROJECT_BACKLOG", "/test/project-backlog"), \
+             mock.patch.object(self.picker, "active_workspace_name", return_value="before"), \
+             mock.patch.object(self.picker, "live_workspace_exists", return_value=False), \
+             mock.patch.object(self.picker, "run", return_value=mock.Mock(returncode=0)), \
+             mock.patch.object(self.picker, "write_json_atomic"), \
+             mock.patch.object(self.picker.subprocess, "run", return_value=mock.Mock(returncode=1, stderr="Unavailable")), \
+             mock.patch.object(self.picker, "notify_warning") as warning:
+            self.picker.enter_workspace(self.project, self.session, False)
+        self.assertIn(self.picker.project_scope(self.project), self.session["openWorkspaces"])
+        warning.assert_called_once()
+
     def test_dispatch_failure_rolls_back_session(self):
         failed = mock.Mock(returncode=1)
         with mock.patch.object(self.picker, "active_workspace_name", return_value="before"), \

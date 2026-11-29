@@ -3,14 +3,65 @@
 let
   cfg = config.programs.project-object;
   package = cfg.package;
+  backlogLauncher = pkgs.callPackage ../../project-backlog {
+    backlog = cfg.backlog.package;
+    inherit (cfg.backlog) scopes;
+  };
+  backlogServices = lib.listToAttrs (lib.concatMap (scope:
+    let
+      key = if scope.streamId == null then scope.projectId else scope.streamId;
+    in [
+      {
+        name = "project-backlog-${key}";
+        value = {
+          Unit = { Description = "Private scope Backlog.md server"; PartOf = [ "graphical-session.target" ]; };
+          Service = {
+            ExecStart = "${backlogLauncher}/bin/project-backlog serve --scope ${key}";
+            Restart = "on-failure";
+            RestartSec = 3;
+            UMask = "0077";
+          };
+        };
+      }
+      {
+        name = "project-backlog-viewer-${key}";
+        value = {
+          Unit = { Description = "Open the scoped Backlog.md viewer"; PartOf = [ "graphical-session.target" ]; };
+          Service = {
+            Type = "oneshot";
+            ExecStart = "${backlogLauncher}/bin/project-backlog show --scope ${key}";
+            Environment = "PATH=${lib.makeBinPath [ package pkgs.hyprland pkgs.systemd ]}:/etc/profiles/per-user/${config.home.username}/bin";
+            TimeoutStartSec = 70;
+            UMask = "0077";
+          };
+        };
+      }
+    ]) cfg.backlog.scopes);
 in
 {
   options.programs.project-object = {
     enable = lib.mkEnableOption "the system-wide project picker";
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ../. { };
+      default = pkgs.callPackage ../. {
+        backlogLauncher = if cfg.backlog.enable then backlogLauncher else null;
+      };
       description = "Project Object package to install.";
+    };
+    backlog = {
+      enable = lib.mkEnableOption "the minimal scope-local Backlog.md pilot";
+      package = lib.mkOption { type = lib.types.package; description = "Pinned Backlog.md package."; };
+      scopes = lib.mkOption {
+        default = [ ];
+        description = "Opt-in project/stream stores. No existing TODO files are migrated.";
+        type = lib.types.listOf (lib.types.submodule {
+          options = {
+            projectId = lib.mkOption { type = lib.types.strMatching "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"; };
+            streamId = lib.mkOption { type = lib.types.nullOr (lib.types.strMatching "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"); default = null; };
+            port = lib.mkOption { type = lib.types.port; };
+          };
+        });
+      };
     };
     enableHyprlandBinding = lib.mkOption {
       type = lib.types.bool;
@@ -25,7 +76,18 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ package ];
+    home.packages = [ package ] ++ lib.optionals cfg.backlog.enable [ backlogLauncher cfg.backlog.package ];
+    systemd.user.services = lib.mkIf cfg.backlog.enable backlogServices;
+    assertions = lib.optionals cfg.backlog.enable [
+      {
+        assertion = builtins.length cfg.backlog.scopes == builtins.length (lib.unique (map (s: s.port) cfg.backlog.scopes));
+        message = "Backlog scopes must have distinct loopback ports.";
+      }
+      {
+        assertion = builtins.length cfg.backlog.scopes == builtins.length (lib.unique (map (s: if s.streamId == null then s.projectId else s.streamId) cfg.backlog.scopes));
+        message = "Backlog scopes must have distinct UUIDs.";
+      }
+    ];
 
     xdg.configFile."vivaldi/NativeMessagingHosts/org.project_object.browser.json".text = builtins.toJSON {
       name = "org.project_object.browser";

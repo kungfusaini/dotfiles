@@ -51,6 +51,7 @@ HYPRCTL = os.environ.get("PROJECT_PICKER_HYPRCTL", "hyprctl")
 KITTY = os.environ.get("PROJECT_PICKER_KITTY", "kitty")
 NOTIFY = os.environ.get("PROJECT_PICKER_NOTIFY", "notify-send")
 PROJECT_TERMINAL = os.environ.get("PROJECT_OBJECT_TERMINAL", str(SCRIPT_PATH.with_name("project-terminal")))
+PROJECT_BACKLOG = os.environ.get("PROJECT_OBJECT_BACKLOG")
 PROJECT_SNAPSHOT = os.environ.get("PROJECT_OBJECT_SNAPSHOT", str(SCRIPT_PATH.with_name("project-snapshot")))
 GIT = os.environ.get("PROJECT_OBJECT_GIT", "git")
 SESSION_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,200}")
@@ -1022,6 +1023,18 @@ def enter_workspace(project, session, launch_terminal, *, stream=None, pi_argume
                 )
             else:
                 notify_warning("No captured Pi session could be reconstructed; opened a fresh terminal instead.")
+
+    if opening and PROJECT_BACKLOG:
+        command = [PROJECT_BACKLOG, "open", "--if-enabled", "--project-id", project["id"]]
+        if stream:
+            command.extend(["--stream-id", stream["id"]])
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=80, check=False)
+            if result.returncode:
+                raise RuntimeError(result.stderr.strip() or result.stdout.strip() or "Viewer launch failed")
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as error:
+            # The optional companion must not roll back a successfully opened scope.
+            notify_warning(f"Workspace opened, but its issue viewer is unavailable: {error}")
 
 
 def enter_project(project, session, launch_terminal):

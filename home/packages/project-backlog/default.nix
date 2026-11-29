@@ -1,0 +1,31 @@
+{ lib, stdenvNoCC, makeWrapper, python3, systemd, backlog, scopes }:
+
+let
+  settings = builtins.toJSON {
+    binary = "${backlog}/bin/backlog";
+    inherit scopes;
+  };
+in stdenvNoCC.mkDerivation {
+  pname = "project-backlog";
+  version = "0.1.0";
+  src = ./.;
+  nativeBuildInputs = [ makeWrapper ];
+  installPhase = ''
+    mkdir -p "$out/bin" "$out/lib"
+    cp project-backlog.py "$out/bin/project-backlog"
+    cp ${../project-object/lib/project_object.py} "$out/lib/project_object.py"
+    cat > "$out/lib/settings.json" <<'JSON'
+    ${settings}
+    JSON
+    chmod 0555 "$out/bin/project-backlog"
+    patchShebangs "$out/bin"
+    wrapProgram "$out/bin/project-backlog" \
+      --set PROJECT_BACKLOG_CONFIG "$out/lib/settings.json" \
+      --prefix PATH : ${lib.makeBinPath [ python3 systemd ]}
+  '';
+  meta = {
+    description = "Private scope-local Backlog.md pilot for Project Object";
+    license = lib.licenses.mit;
+    platforms = lib.platforms.linux;
+  };
+}

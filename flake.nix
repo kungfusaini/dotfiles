@@ -4,6 +4,8 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # Exact upstream snapshot exercised by the isolated Command Center trial.
+    backlog-md.url = "github:MrLesk/Backlog.md/92be610a15999140ce34ca5d584aa4e78f73a9f3";
     wshowkeys = {
       url = "github:DreamMaoMao/wshowkeys";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -23,7 +25,7 @@
     };
   };
 
-  outputs = { self, nixpkgs, nixpkgs-unstable, wshowkeys, mewtion, home-manager, spicetify-nix, sops-nix }:
+  outputs = { self, nixpkgs, nixpkgs-unstable, backlog-md, wshowkeys, mewtion, home-manager, spicetify-nix, sops-nix }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -89,7 +91,10 @@
             home-manager.useGlobalPkgs = true;
             home-manager.useUserPackages = true;
             home-manager.backupFileExtension = "hm-backup";
-            home-manager.users.sumeet = import ./home/sumeet.nix;
+            home-manager.users.sumeet = {
+              imports = [ ./home/sumeet.nix ];
+              programs.project-object.backlog.package = backlog-md.packages.${system}.backlog-md;
+            };
           }
         ];
       };

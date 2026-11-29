@@ -128,5 +128,16 @@ in
   programs.tablet-native.automatic = true;
 
   programs.home-manager.enable = true;
-  programs.project-object.enable = true;
+  programs.project-object = {
+    enable = true;
+    backlog = {
+      enable = true;
+      # Pilot only. Other scopes retain their existing task/workspace behavior.
+      scopes = [{
+        projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";
+        streamId = "b5c4f742-e090-438c-8110-2af5bf59f1de";
+        port = 16420;
+      }];
+    };
+  };
 }
