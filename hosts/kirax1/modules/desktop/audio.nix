@@ -1,8 +1,23 @@
-{ ... }:
+{ pkgs, ... }:
 
+let
+  # The CS42L45 headphone jack reports unplugged even with working speakers
+  # attached. Keep its output manually selectable; leave microphone detection
+  # and every other codec unchanged. Remove this workaround once sensing works.
+  manualHeadphoneUcm = pkgs.runCommand "kirax1-manual-headphone-ucm" { } ''
+    mkdir -p "$out"
+    cp -a ${pkgs.alsa-ucm-conf}/share/alsa/ucm2/. "$out/"
+    chmod u+w "$out/sof-soundwire/cs42l45.conf"
+    substituteInPlace "$out/sof-soundwire/cs42l45.conf" \
+      --replace-fail 'JackControl "cs42l45 OT 43 Headphone Jack"' '# Jack sensing disabled: manual output selection'
+  '';
+in
 {
   services.pulseaudio.enable = false;
   security.rtkit.enable = true;
+
+  systemd.user.services.wireplumber.environment.ALSA_CONFIG_UCM2 =
+    "${manualHeadphoneUcm}";
 
   services.pipewire = {
     enable = true;

@@ -8,6 +8,10 @@ let
   };
   baseWaybarConfig = builtins.fromJSON (builtins.readFile ../config/waybar/config);
   waybarConfig = baseWaybarConfig // {
+    pulseaudio = baseWaybarConfig.pulseaudio // {
+      on-click = "${pkgs.pavucontrol}/bin/pavucontrol --tab=3";
+      tooltip-format = "{desc}\nClick to choose an audio output";
+    };
     "custom/dnd" = baseWaybarConfig."custom/dnd" // {
       exec = "${notificationMode}/bin/dnd-waybar";
       on-click = "${notificationMode}/bin/dnd-waybar toggle";
