@@ -33,7 +33,7 @@ APP_ID = "dev.project_object.Picker"
 COMPACT_WIDTH = 760
 INSPECTOR_WIDTH = 1180
 WINDOW_HEIGHT = 570
-FOOTER_HINT = "j/k Move   Shift+Tab Toggle all   Space Context   n Next attention   d Details   Enter Open/Expand   x Close"
+FOOTER_HINT = "j/k Move   Shift+Tab Toggle all   Space Context   n Next attention   d Details   Enter Open/Expand   x Close   a Archive"
 CREATE_FOOTER_HINT = "Ctrl+N New project   Ctrl+Shift+N New stream"
 
 CSS = """
@@ -184,7 +184,7 @@ class ProjectWorkspaceRow(Gtk.ListBoxRow):
 
 
 class StreamRow(Gtk.ListBoxRow):
-    def __init__(self, project, stream, state, working=False):
+    def __init__(self, project, stream, state, working=False, archive=None):
         super().__init__()
         self.project = project
         self.stream = stream
@@ -205,6 +205,12 @@ class StreamRow(Gtk.ListBoxRow):
         name.set_hexpand(True)
         content.append(name)
         content.append(workspace_indicator(state, working))
+        button = Gtk.Button(label="Archive")
+        button.add_css_class("flat")
+        button.set_tooltip_text("Archive stream (a): snapshot and close its workspace; retain history and worktree")
+        button.set_valign(Gtk.Align.CENTER)
+        button.connect("clicked", lambda _button: archive(self))
+        content.append(button)
         self.set_child(content)
 
 
@@ -1193,6 +1199,7 @@ class PickerApplication(Adw.Application):
                         stream,
                         stream_state,
                         working=stream["id"] in working_stream_ids,
+                        archive=self.request_archive_project,
                     ))
         return values
 
@@ -1514,30 +1521,34 @@ class PickerApplication(Adw.Application):
         dialog.connect("response", responded)
         dialog.present()
 
-    def request_archive_project(self):
+    def request_archive_project(self, row=None):
         if self.destructive_action_pending:
             return
-        row = self.listbox.get_selected_row()
-        if not isinstance(row, ProjectRow):
-            backend.notify_error("Select a project row before archiving")
+        if row is None:
+            row = self.listbox.get_selected_row()
+        if not isinstance(row, (ProjectRow, StreamRow)):
+            backend.notify_error("Select a project header or stream row before archiving")
             return
+        stream = row.stream if isinstance(row, StreamRow) else None
         try:
-            streams = [
-                stream for stream in backend.load_stream_registry(row.project)["streams"]
-                if not stream.get("archivedAt")
-            ]
+            stream_registry = backend.load_stream_registry(row.project)
+            streams = [item for item in stream_registry["streams"] if not item.get("archivedAt")]
         except Exception as error:
             backend.notify_error(str(error))
             return
 
         stream_text = f" and its {len(streams)} stream{'s' if len(streams) != 1 else ''}" if streams else ""
-        dialog = Adw.MessageDialog.new(
-            self.window,
-            f"Archive {row.project['name']}?",
-            f"The project workspace{stream_text} will be snapshotted and closed first. Artifacts and Pi sessions are retained, and the project will disappear from the normal picker.",
+        title = f"Archive {row.project['name']} · {stream['name']}?" if stream else f"Archive {row.project['name']}?"
+        description = (
+            "This stream workspace will be snapshotted and closed, including running agents. "
+            "Artifacts, history, Pi sessions, and the managed worktree and branch are retained. "
+            "Only this stream disappears from the normal picker; the project and sibling streams remain."
+            if stream else
+            f"The project workspace{stream_text} will be snapshotted and closed first. Artifacts and Pi sessions are retained, and the project will disappear from the normal picker."
         )
+        dialog = Adw.MessageDialog.new(self.window, title, description)
         dialog.add_response("cancel", "Cancel")
-        dialog.add_response("archive", "Archive project")
+        dialog.add_response("archive", "Archive stream" if stream else "Archive project")
         dialog.set_response_appearance("archive", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
@@ -1566,7 +1577,8 @@ class PickerApplication(Adw.Application):
                 try:
                     self.registry = backend.load_registry()
                     self.session = backend.reconcile_session(self.registry, backend.load_session())
-                    self.expanded_project_ids.discard(row.project["id"])
+                    if not stream:
+                        self.expanded_project_ids.discard(row.project["id"])
                     self.selected_scope = None
                     self.save_picker_state()
                     self.refresh_rows()
@@ -1576,7 +1588,10 @@ class PickerApplication(Adw.Application):
 
             def archive_in_background():
                 try:
-                    backend.archive_project(row.project, self.registry, self.session)
+                    if stream:
+                        backend.archive_registered_stream(row.project, stream, self.session)
+                    else:
+                        backend.archive_project(row.project, self.registry, self.session)
                 except Exception as error:
                     GLib.idle_add(finish, error)
                     return

@@ -100,6 +100,76 @@ class PickerGuiSourceTests(unittest.TestCase):
         self.assertEqual(app.agent_activity, current)
         app.stack.get_visible_child_name.assert_not_called()
 
+    def test_archive_confirmation_routes_stream_and_project_and_handles_failure(self):
+        tree = ast.parse(GUI_SOURCE.read_text())
+        picker = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PickerApplication")
+        method = copy.deepcopy(next(node for node in picker.body if isinstance(node, ast.FunctionDef) and node.name == "request_archive_project"))
+        project_type, stream_type = type("ProjectRow", (), {}), type("StreamRow", (), {})
+        for kind, response, failure, clicked in (
+            (stream_type, "cancel", False, False),
+            (stream_type, "archive", False, False),
+            (stream_type, "archive", False, True),
+            (stream_type, "archive", True, True),
+            (project_type, "archive", False, False),
+        ):
+            with self.subTest(kind=kind, response=response, failure=failure, clicked=clicked):
+                row = kind()
+                row.project = {"id": "p", "name": "Alpha"}
+                if kind == stream_type:
+                    row.stream = {"id": "s", "name": "Surface"}
+                backend = mock.Mock()
+                registry = {"streams": [{"id": "s", "name": "Surface"}]}
+                backend.load_stream_registry.return_value = registry
+                if failure:
+                    backend.archive_registered_stream.side_effect = RuntimeError("close failed")
+                dialog = mock.Mock()
+                new_dialog = mock.Mock(return_value=dialog)
+                def start_thread(**kwargs):
+                    return SimpleNamespace(start=kwargs["target"])
+                namespace = {
+                    "backend": backend, "ProjectRow": project_type, "StreamRow": stream_type,
+                    "Adw": SimpleNamespace(MessageDialog=SimpleNamespace(new=new_dialog), ResponseAppearance=SimpleNamespace(DESTRUCTIVE=1)),
+                    "GLib": SimpleNamespace(SOURCE_REMOVE=False, idle_add=lambda fn, *args: fn(*args)),
+                    "threading": SimpleNamespace(Thread=start_thread),
+                }
+                exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), GUI_SOURCE, "exec"), namespace)
+                app = SimpleNamespace(
+                    listbox=SimpleNamespace(get_selected_row=lambda: None if clicked else row),
+                    destructive_action_pending=False, window=mock.Mock(),
+                    registry={}, session={}, expanded_project_ids={"p"}, selected_scope=None,
+                    add_vim_dialog_navigation=mock.Mock(), move_picker_to_active_workspace=mock.Mock(),
+                    save_picker_state=mock.Mock(), refresh_rows=mock.Mock(),
+                )
+                namespace[method.name](app, row if clicked else None)
+                dialog.set_default_response.assert_called_once_with("cancel")
+                backend.archive_registered_stream.assert_not_called()
+                backend.archive_project.assert_not_called()
+                if kind == stream_type:
+                    self.assertIn("Alpha · Surface", new_dialog.call_args.args[1])
+                    self.assertIn("including running agents", new_dialog.call_args.args[2])
+                    self.assertIn("sibling streams remain", new_dialog.call_args.args[2])
+                callback = dialog.connect.call_args.args[1]
+                # Ignore another click while the confirmation is pending.
+                namespace[method.name](app, row)
+                self.assertEqual(new_dialog.call_count, 1)
+                callback(dialog, response)
+                self.assertFalse(app.destructive_action_pending)
+                if response == "cancel":
+                    backend.archive_registered_stream.assert_not_called()
+                    app.refresh_rows.assert_not_called()
+                elif kind == stream_type:
+                    backend.archive_registered_stream.assert_called_once_with(row.project, row.stream, {})
+                    backend.archive_project.assert_not_called()
+                    self.assertIn("p", app.expanded_project_ids)
+                    if failure:
+                        backend.notify_error.assert_called_once_with("close failed")
+                        app.refresh_rows.assert_not_called()
+                    else:
+                        app.refresh_rows.assert_called_once()
+                else:
+                    backend.archive_project.assert_called_once_with(row.project, {}, {})
+                    self.assertNotIn("p", app.expanded_project_ids)
+
     def test_invalid_stream_diagnostics_cannot_open_close_resume_or_archive(self):
         tree = ast.parse(GUI_SOURCE.read_text())
         picker = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PickerApplication")
@@ -141,11 +211,12 @@ class PickerGuiSourceTests(unittest.TestCase):
             session={}, expanded_project_ids={"project"}, agent_activity={},
             context_key=lambda project, stream=None: (project["id"], stream["id"] if stream else None),
             stream_items=lambda project, registry: [(good, "closed")],
+            request_archive_project=mock.Mock(),
         )
         rows = namespace["list_rows"](app)
         self.assertEqual(len(rows), 4)
         namespace["StreamRegistryErrorRow"].assert_called_once_with(error)
-        namespace["StreamRow"].assert_called_once_with(project, good, "closed", working=False)
+        namespace["StreamRow"].assert_called_once_with(project, good, "closed", working=False, archive=app.request_archive_project)
         self.assertEqual(namespace["ProjectRow"].call_args.kwargs["errors"], [error])
 
     def test_project_and_stream_creation_shortcuts_are_visible(self):
@@ -312,8 +383,9 @@ class PickerGuiSourceTests(unittest.TestCase):
             def set_valign(self, value): pass
             def set_hexpand(self, value): pass
             def start(self): self.spinning = True
+            def connect(self, signal, callback): self.callback = callback
         class Spinner(Widget): pass
-        gtk = SimpleNamespace(ListBoxRow=Widget, Box=Widget, Label=Widget, Spinner=Spinner,
+        gtk = SimpleNamespace(ListBoxRow=Widget, Box=Widget, Label=Widget, Button=Widget, Spinner=Spinner,
                               Orientation=SimpleNamespace(HORIZONTAL=0), Align=SimpleNamespace(CENTER=0))
         names = {"working_spinner", "workspace_indicator", "ProjectRow", "ProjectWorkspaceRow", "StreamRow"}
         nodes = [copy.deepcopy(node) for node in tree.body if isinstance(node, (ast.ClassDef, ast.FunctionDef)) and node.name in names]
@@ -337,9 +409,16 @@ class PickerGuiSourceTests(unittest.TestCase):
             for state in ("closed", "open", "current"):
                 for working in (False, True):
                     args = (project, {"name": "Stream"}, state) if name == "StreamRow" else (project, state)
-                    row = namespace[name](*args, working=working)
+                    archive = mock.Mock()
+                    row = namespace[name](*args, working=working, **({"archive": archive} if name == "StreamRow" else {}))
                     self.assertIn("project-name", row.children[0].children[0].classes)
-                    indicator = row.children[0].children[-1]
+                    if name == "StreamRow":
+                        button = row.children[0].children[-1]
+                        self.assertEqual(button.props["label"], "Archive")
+                        self.assertIn("Archive stream (a)", button.tooltip)
+                        button.callback(button)
+                        archive.assert_called_once_with(row)
+                    indicator = row.children[0].children[-2 if name == "StreamRow" else -1]
                     self.assertEqual(isinstance(indicator, Spinner), working and state != "closed")
                     if isinstance(indicator, Spinner):
                         self.assertTrue(indicator.spinning)

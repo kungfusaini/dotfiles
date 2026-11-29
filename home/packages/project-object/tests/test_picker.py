@@ -645,6 +645,26 @@ class PickerTests(unittest.TestCase):
         clients.assert_not_called()
         self.assertEqual(session["openWorkspaces"], [scope])
 
+    def test_archive_registered_stream_preserves_sibling_created_after_confirmation_opens(self):
+        self.picker.initialize_project_home(self.project)
+        with mock.patch.object(self.picker, "live_workspace_exists", return_value=False):
+            stream = self.picker.create_stream(self.project, {"version": 1, "streams": []}, "Target", use_worktree=False)
+            # The GUI retains Target while its confirmation is open. A separate
+            # writer then registers a sibling before the user confirms.
+            sibling = self.picker.create_stream(self.project, {"version": 1, "streams": [stream]}, "New sibling", use_worktree=False)
+        load = self.picker.load_stream_registry
+        with mock.patch.object(self.picker.fcntl, "flock", wraps=self.picker.fcntl.flock) as lock, \
+             mock.patch.object(self.picker, "close_stream"):
+            def read_locked(project):
+                self.assertEqual(lock.call_args.args[1], self.picker.fcntl.LOCK_EX)
+                return load(project)
+            with mock.patch.object(self.picker, "load_stream_registry", side_effect=read_locked):
+                self.picker.archive_registered_stream(self.project, stream, self.session)
+        records = {item["id"]: item for item in load(self.project)["streams"]}
+        self.assertIsNotNone(records[stream["id"]]["archivedAt"])
+        self.assertIsNone(records[sibling["id"]]["archivedAt"])
+        self.assertEqual(records[sibling["id"]]["name"], "New sibling")
+
     def test_archive_stream_closes_workspace_before_registry_update(self):
         stream = {"id": str(uuid.uuid4()), "name": "Focused Work", "archivedAt": None, "updatedAt": "before"}
         stream_registry = {"version": 1, "streams": [stream]}
