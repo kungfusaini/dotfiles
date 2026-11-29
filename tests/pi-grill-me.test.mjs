@@ -20,7 +20,8 @@ test('grill-me is a valid explicitly invoked skill', () => {
   assert.equal(skillResult.skills[0].name, 'grill-me');
   assert.equal(skillResult.skills[0].disableModelInvocation, true);
   const content = readFileSync(skillResult.skills[0].filePath, 'utf8');
-  assert.match(content, /stateless conversation/);
+  assert.match(content, /project-backlog/);
+  assert.doesNotMatch(content, /Word each question so "yes" accepts your recommended answer/);
   assert.match(content, /normal approval requirements/);
   assert.doesNotMatch(content, /Call the Skill tool/);
   assert.match(readFileSync(join(agentDir, 'skills/grill-me/LICENSE'), 'utf8'), /Copyright \(c\) 2026 Matt Pocock/);
@@ -37,7 +38,8 @@ test('/grill-me is discovered and expands with or without a topic', () => {
   ]) {
     const expanded = expandPromptTemplate(input, templates);
     assert.match(expanded, /Read the grill-me skill at ~\/\.config\/pi\/agent\/skills\/grill-me\/SKILL\.md/);
-    assert.match(expanded, /Stay stateless and do not implement changes/);
+    assert.match(expanded, /do not create issues or implement changes/);
+    assert.match(expanded, /only when saving is authorized and appropriate/);
     assert.equal(expanded.trimEnd().split('\n').at(-1), topic || 'User\'s topic (if empty, ask what they want to explore):');
   }
 });
