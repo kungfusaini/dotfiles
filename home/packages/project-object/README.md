@@ -59,9 +59,9 @@ Picker controls:
 - `a` — archive the selected stream or project header after confirmation. Stream rows expose the shortcut in their hover tooltip, without an archive button or icon. Stream archiving snapshots and closes only that workspace (including running agents), retaining artifacts, history, Pi sessions, and managed worktrees/branches; project archiving closes its project and stream workspaces. Cancel is the default.
 - `Esc` — leave search or close the picker
 
-### Waybar working-agent counter
+### Waybar agent counters
 
-Waybar shows **● N** in yellow for the number of live working Pi agents in open project/stream workspaces; zero is grey. It counts agents, not scopes, so two working agents in one stream contribute two. Click to toggle the project picker. The one-second JSON query is `project-picker-tui --working-agents-waybar`, sharing the picker's validated activity reader (registered, unarchived scopes; matching live process start time and scope environment). Idle, dead, stale, closed, and archived agents do not count. Failed registry/compositor queries show **● ?**, not a misleading zero. The query does not initialize scope files, migrate session files, or switch focus.
+Waybar shows **● N  ● M**: yellow for live working Pi agents and green for live settled agents in open project/stream workspaces; each zero is grey. Green counts agents only when nobody in their exact scope is working, matching picker green-dot eligibility. Both count agents, not scopes, so two settled agents in one fully settled stream contribute two green; an idle agent sharing a working stream contributes neither green nor yellow. Click to toggle the project picker. The one-second JSON query is `project-picker-tui --working-agents-waybar`, sharing the picker's validated activity reader (registered, unarchived scopes; matching live process start time and scope environment). Dead, stale, closed, and archived agents do not count. Failed registry/compositor queries show **● ?  ● ?**, not misleading zeros. The query does not initialize scope files, migrate session files, or switch focus.
 
 ### Picker briefing protocol
 

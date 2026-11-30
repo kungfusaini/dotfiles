@@ -8,9 +8,14 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from xml.etree import ElementTree
 from unittest import mock
 
 from test_picker import load_picker, ROOT
+
+
+def label(status):
+    return "".join(ElementTree.fromstring(f"<root>{status['text']}</root>").itertext())
 
 
 class AgentStatusTests(unittest.TestCase):
@@ -94,17 +99,50 @@ class AgentStatusTests(unittest.TestCase):
              mock.patch.object(self.backend, "hypr_json", return_value=[{"name": "Alpha · Surface"}]), \
              mock.patch.object(self.backend, "active_workspace_name", return_value="Elsewhere") as active:
             result = self.backend.working_agents_waybar()
-            self.assertEqual(result["text"], "● 2")
+            self.assertEqual(label(result), "● 2  ● 0")
             self.assertEqual(result["class"], "working")
             self.assertIn("2 working (yellow) agents", result["tooltip"])
             active.return_value = "Alpha"
-            self.assertEqual(self.backend.working_agents_waybar()["text"], "● 3")
+            self.assertEqual(label(self.backend.working_agents_waybar()), "● 3  ● 0")
             session["openWorkspaces"] = []
             active.return_value = "Elsewhere"
-            self.assertEqual(self.backend.working_agents_waybar()["text"], "● 0")
+            self.assertEqual(label(self.backend.working_agents_waybar()), "● 0  ● 0")
             self.assertEqual(self.backend.working_agents_waybar()["class"], "idle")
             active.return_value = "Alpha · Surface"
-            self.assertEqual(self.backend.working_agents_waybar()["text"], "● 2")
+            self.assertEqual(label(self.backend.working_agents_waybar()), "● 2  ● 0")
+
+    def test_green_counts_individual_settled_agents_only_in_scopes_without_workers(self):
+        worker, working_path = self.agent()
+        self.agent("idle")
+        self.agent("idle")
+        self.agent("idle", stream=False)
+        session = {"openWorkspaces": [self.backend.stream_scope(self.project, self.stream), self.backend.project_scope(self.project)]}
+        with mock.patch.object(self.backend, "read_registry", return_value=(self.registry, False)), \
+             mock.patch.object(self.backend, "load_session", return_value=session), \
+             mock.patch.object(self.backend, "hypr_json", return_value=[{"name": "Alpha"}, {"name": "Alpha · Surface"}]) as workspaces, \
+             mock.patch.object(self.backend, "active_workspace_name", return_value="Elsewhere") as active:
+            result = self.backend.working_agents_waybar()
+            self.assertEqual(label(result), "● 1  ● 1")
+            spans = list(ElementTree.fromstring(f"<root>{result['text']}</root>"))
+            self.assertEqual([s.attrib["foreground"] for s in spans], ["#e7bd63", "#74d3ae"])
+            record = json.loads(working_path.read_text())
+            record["state"] = "idle"
+            working_path.write_text(json.dumps(record))
+            result = self.backend.working_agents_waybar()
+            self.assertEqual(label(result), "● 0  ● 4")
+            self.assertEqual(result["class"], "settled")
+            self.assertIn("4 settled (green) agents", result["tooltip"])
+            self.assertIn("nobody working", result["tooltip"])
+            # A scope removed from the compositor contributes neither color.
+            workspaces.return_value = [{"name": "Alpha"}]
+            self.assertEqual(label(self.backend.working_agents_waybar()), "● 0  ● 1")
+            session["openWorkspaces"] = []
+            self.assertEqual(label(self.backend.working_agents_waybar()), "● 0  ● 0")
+            active.return_value = "Alpha · Surface"
+            self.assertEqual(label(self.backend.working_agents_waybar()), "● 0  ● 3")
+            worker.terminate()
+            worker.wait(timeout=5)
+            self.assertEqual(label(self.backend.working_agents_waybar()), "● 0  ● 2")
 
     def test_status_failure_is_unknown_not_zero_and_never_notifies_or_writes(self):
         with mock.patch.object(self.backend, "read_registry", side_effect=RuntimeError("unavailable")), \
@@ -142,7 +180,7 @@ class AgentStatusTests(unittest.TestCase):
              mock.patch.object(self.backend, "load_session", return_value={"openWorkspaces": []}), \
              mock.patch.object(self.backend, "hypr_json", return_value=[]), \
              mock.patch.object(self.backend, "active_workspace_name", return_value="Elsewhere"):
-            self.assertEqual(self.backend.working_agents_waybar()["text"], "● 0")
+            self.assertEqual(label(self.backend.working_agents_waybar()), "● 0  ● 0")
 
     def test_readonly_session_migration_does_not_write(self):
         session = {"version": 1, "hyprlandInstance": "test-instance", "openProjectIds": ["p"]}
@@ -174,7 +212,7 @@ class AgentStatusTests(unittest.TestCase):
                    PROJECT_PICKER_HYPRCTL=str(hyprctl))
         result = subprocess.run([sys.executable, str(ROOT / "bin" / "project-picker-tui"), "--working-agents-waybar"],
                                 env=env, capture_output=True, text=True, timeout=10, check=True)
-        self.assertEqual(json.loads(result.stdout)["text"], "● 0")
+        self.assertEqual(label(json.loads(result.stdout)), "● 0  ● 0")
         self.assertEqual(len(result.stdout.splitlines()), 1)
         self.assertFalse((self.root / "empty-data").exists())
         self.assertFalse((self.root / "empty-runtime").exists())

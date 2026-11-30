@@ -501,19 +501,26 @@ def working_agents_waybar():
             raise RuntimeError("Workspace status unavailable")
         live_names = {w.get("name") for w in workspaces if isinstance(w, dict)}
         current = active_workspace_name()
-        count = 0
+        counts = {}
         for project, stream, record in load_agent_records(registry, strict=True):
-            if record["state"] != "working":
-                continue
             name = stream_workspace_name(project, stream) if stream else workspace_name(project)
             scope = stream_scope(project, stream) if stream else project_scope(project)
             is_current = current == name or (not stream and current == project_browser_workspace_name(project))
             if is_current or (name in live_names and scope_is_open(session, scope)):
-                count += 1
-        return {"text": f"● {count}", "class": "working" if count else "idle",
-                "tooltip": f"{count} working (yellow) agent{'s' if count != 1 else ''} in open project/stream workspaces\nClick to open the project picker"}
+                key = (project["id"], stream["id"] if stream else None)
+                states = counts.setdefault(key, {"working": 0, "idle": 0})
+                states[record["state"]] += 1
+        working = sum(states["working"] for states in counts.values())
+        settled = sum(states["idle"] for states in counts.values() if not states["working"])
+        yellow = "#e7bd63" if working else "#888888"
+        green = "#74d3ae" if settled else "#888888"
+        return {"text": f'<span foreground="{yellow}">● {working}</span>  <span foreground="{green}">● {settled}</span>',
+                "class": "working" if working else "settled" if settled else "idle",
+                "tooltip": f"{working} working (yellow) agent{'s' if working != 1 else ''}\n"
+                           f"{settled} settled (green) agent{'s' if settled != 1 else ''}\n"
+                           "Green counts only agents in open scopes with nobody working.\nClick to open the project picker"}
     except Exception:
-        return {"text": "● ?", "class": "unknown", "tooltip": "Agent status unavailable\nClick to open the project picker"}
+        return {"text": "● ?  ● ?", "class": "unknown", "tooltip": "Agent status unavailable\nClick to open the project picker"}
 
 
 def project_scope(project):
