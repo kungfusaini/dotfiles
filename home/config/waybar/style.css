@@ -20,8 +20,20 @@ window#waybar {
   color: #00ff99;
 }
 
-#window, #clock, #tray, #backlight, #pulseaudio, #network, #battery, #custom-battery, #custom-wshowkeys, #custom-dnd, #custom-mic-status, #custom-tablet-mode, #custom-platform-profile, #custom-current-workspace, #custom-workspace-tabs {
+#window, #clock, #tray, #backlight, #pulseaudio, #network, #battery, #custom-battery, #custom-wshowkeys, #custom-dnd, #custom-mic-status, #custom-tablet-mode, #custom-platform-profile, #custom-current-workspace, #custom-workspace-tabs, #custom-working-agents {
   padding: 0 10px;
+}
+
+#custom-working-agents.working {
+  color: #e7bd63;
+}
+
+#custom-working-agents.idle {
+  color: #888888;
+}
+
+#custom-working-agents.unknown {
+  color: #ff9966;
 }
 
 #custom-current-workspace {

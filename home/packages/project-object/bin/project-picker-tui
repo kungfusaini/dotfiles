@@ -399,7 +399,7 @@ def load_stream_registry_view(project):
     return canonical_read_stream_registry_view(DATA_ROOT, project)
 
 
-def load_session():
+def load_session(*, read_only=False):
     empty = {"version": 2, "hyprlandInstance": HYPRLAND_INSTANCE, "openWorkspaces": []}
     session = read_json(SESSION_PATH, empty)
     if session.get("hyprlandInstance") != HYPRLAND_INSTANCE:
@@ -414,7 +414,8 @@ def load_session():
                 if isinstance(project_id, str)
             ],
         }
-        write_json_atomic(SESSION_PATH, migrated)
+        if not read_only:
+            write_json_atomic(SESSION_PATH, migrated)
         return migrated
     if session.get("version") != 2 or not isinstance(session.get("openWorkspaces"), list):
         return empty
@@ -424,6 +425,95 @@ def load_session():
         if scope["kind"] == "stream" and not isinstance(scope.get("streamId"), str):
             return empty
     return session
+
+
+def load_agent_records(registry, *, strict=False):
+    """Read validated live Pi records for both picker and headless status."""
+    activity_root = RUNTIME_ROOT / "pi-activity"
+    try:
+        if not stat.S_ISDIR(activity_root.lstat().st_mode):
+            if strict:
+                raise RuntimeError("Unsafe activity directory")
+            return []
+        entries = list(activity_root.iterdir())
+    except FileNotFoundError:
+        return []
+    except OSError:
+        if strict:
+            raise
+        return []
+    projects = {p["id"]: p for p in registry["projects"] if not p.get("archivedAt")}
+    streams = {}
+    for project_id, project in projects.items():
+        try:
+            view = load_stream_registry_view(project)
+            if strict and view.get("errors"):
+                raise RuntimeError("Stream registry status unavailable")
+            streams[project_id] = {s["id"]: s for s in view["streams"] if not s.get("archivedAt")}
+        except Exception:
+            if strict:
+                raise
+            streams[project_id] = {}
+    records = []
+    for entry in entries:
+        try:
+            if entry.lstat().st_size > 4096 or not entry.is_file() or entry.is_symlink():
+                continue
+            value = json.loads(entry.read_text())
+            if not isinstance(value, dict):
+                continue
+            pid, project_id, stream_id = value.get("pid"), value.get("projectId"), value.get("streamId")
+            if value.get("version") != 1 or value.get("state") not in ("working", "idle"):
+                continue
+            if value.get("sessionId") is not None and not isinstance(value["sessionId"], str):
+                continue
+            if type(pid) is not int or pid <= 0 or entry.name != f"{pid}.json" or project_id not in projects:
+                continue
+            if stream_id is not None and stream_id not in streams[project_id]:
+                continue
+            if not isinstance(value.get("processStartTime"), str) or value["processStartTime"] != process_start_time(pid):
+                continue
+            environment_bytes = (Path("/proc") / str(pid) / "environ").read_bytes()
+            if len(environment_bytes) > 1024 * 1024:
+                continue
+            environment = {}
+            for item in environment_bytes.split(b"\0"):
+                if b"=" in item:
+                    key, raw_value = item.split(b"=", 1)
+                    environment[key.decode(errors="ignore")] = raw_value.decode(errors="ignore")
+            if environment.get("PROJECT_OBJECT_ID") != project_id:
+                continue
+            if environment.get("PROJECT_OBJECT_STREAM_ID") != (stream_id or None):
+                continue
+            records.append((projects[project_id], streams[project_id].get(stream_id), value))
+        except (OSError, ValueError, TypeError):
+            continue
+    return records
+
+
+def working_agents_waybar():
+    """One JSON sample; never initialize scopes, switch workspaces, or notify."""
+    try:
+        registry, _changed = read_registry(REGISTRY_PATH, DATA_ROOT)
+        session = load_session(read_only=True)
+        workspaces = hypr_json("workspaces")
+        if not isinstance(workspaces, list):
+            raise RuntimeError("Workspace status unavailable")
+        live_names = {w.get("name") for w in workspaces if isinstance(w, dict)}
+        current = active_workspace_name()
+        count = 0
+        for project, stream, record in load_agent_records(registry, strict=True):
+            if record["state"] != "working":
+                continue
+            name = stream_workspace_name(project, stream) if stream else workspace_name(project)
+            scope = stream_scope(project, stream) if stream else project_scope(project)
+            is_current = current == name or (not stream and current == project_browser_workspace_name(project))
+            if is_current or (name in live_names and scope_is_open(session, scope)):
+                count += 1
+        return {"text": f"● {count}", "class": "working" if count else "idle",
+                "tooltip": f"{count} working (yellow) agent{'s' if count != 1 else ''} in open project/stream workspaces\nClick to open the project picker"}
+    except Exception:
+        return {"text": "● ?", "class": "unknown", "tooltip": "Agent status unavailable\nClick to open the project picker"}
 
 
 def project_scope(project):
@@ -1846,9 +1936,11 @@ def run_tui():
 def main():
     arguments = sys.argv[1:]
     mode = arguments[0] if arguments else None
-    noninteractive = mode in ("--create-stream", "--check-archive-stream", "--archive-stream")
+    noninteractive = mode in ("--create-stream", "--check-archive-stream", "--archive-stream", "--working-agents-waybar")
     try:
-        if mode == "--create-stream":
+        if mode == "--working-agents-waybar":
+            print(json.dumps(working_agents_waybar()))
+        elif mode == "--create-stream":
             if len(arguments) < 8:
                 raise ValueError("Usage: project-picker-tui --create-stream NAME --project-id UUID --scope TEXT --tasks-json JSON [--repository PATH | --no-worktree]")
             values = {}

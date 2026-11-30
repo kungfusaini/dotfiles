@@ -564,65 +564,14 @@ class PickerApplication(Adw.Application):
 
     def load_agent_activity(self):
         self.loaded_agent_completions = {}
-        activity_root = backend.RUNTIME_ROOT / "pi-activity"
-        try:
-            if activity_root.is_symlink() or not activity_root.is_dir():
-                return {}
-            entries = list(activity_root.iterdir())
-        except OSError:
-            return {}
-
-        known_projects = {
-            project["id"]: project for project in self.registry["projects"]
-            if not project.get("archivedAt")
-        }
-        known_streams = {}
-        for project_id, project in known_projects.items():
-            try:
-                known_streams[project_id] = {
-                    stream["id"] for stream in backend.load_stream_registry_view(project)["streams"]
-                    if not stream.get("archivedAt")
-                }
-            except Exception:
-                known_streams[project_id] = set()
-
         activity = {}
-        for entry in entries:
-            try:
-                metadata = entry.lstat()
-                if metadata.st_size > 4096 or not entry.is_file() or entry.is_symlink():
-                    continue
-                value = json.loads(entry.read_text())
-                pid = value.get("pid")
-                project_id = value.get("projectId")
-                stream_id = value.get("streamId")
-                state = value.get("state")
-                if value.get("version") != 1 or state not in ("working", "idle"):
-                    continue
-                if not isinstance(pid, int) or entry.name != f"{pid}.json" or project_id not in known_projects:
-                    continue
-                if stream_id is not None and stream_id not in known_streams[project_id]:
-                    continue
-                environment_bytes = (Path("/proc") / str(pid) / "environ").read_bytes()
-                if len(environment_bytes) > 1024 * 1024:
-                    continue
-                environment = {}
-                for item in environment_bytes.split(b"\0"):
-                    if b"=" in item:
-                        key, raw_value = item.split(b"=", 1)
-                        environment[key.decode(errors="ignore")] = raw_value.decode(errors="ignore")
-                if environment.get("PROJECT_OBJECT_ID") != project_id:
-                    continue
-                if environment.get("PROJECT_OBJECT_STREAM_ID") != (stream_id or None):
-                    continue
-                key = (project_id, stream_id)
-                activity.setdefault(key, set()).add(state)
-                completed = value.get("completedRun")
-                if isinstance(completed, str) and 0 < len(completed) <= 160:
-                    token = (pid, value.get("processStartTime"), value.get("sessionId"), completed)
-                    self.loaded_agent_completions.setdefault(key, set()).add(token)
-            except (OSError, ValueError, TypeError, json.JSONDecodeError):
-                continue
+        for project, stream, value in backend.load_agent_records(self.registry):
+            key = (project["id"], stream["id"] if stream else None)
+            activity.setdefault(key, set()).add(value["state"])
+            completed = value.get("completedRun")
+            if isinstance(completed, str) and 0 < len(completed) <= 160:
+                token = (value["pid"], value.get("processStartTime"), value.get("sessionId"), completed)
+                self.loaded_agent_completions.setdefault(key, set()).add(token)
         return activity
 
     def notify_settled_scopes(self, activity):

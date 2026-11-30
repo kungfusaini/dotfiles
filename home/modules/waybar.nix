@@ -1,4 +1,4 @@
-{ micStatusWaybar, pkgs, platformProfileWaybar, ... }:
+{ config, micStatusWaybar, pkgs, platformProfileWaybar, ... }:
 
 let
   audioOutputPicker = pkgs.writeShellApplication {
@@ -15,6 +15,14 @@ let
   };
   baseWaybarConfig = builtins.fromJSON (builtins.readFile ../config/waybar/config);
   waybarConfig = baseWaybarConfig // {
+    "modules-right" = [ "custom/working-agents" ] ++ baseWaybarConfig."modules-right";
+    "custom/working-agents" = {
+      exec = "${config.programs.project-object.package}/bin/project-picker-tui --working-agents-waybar";
+      return-type = "json";
+      interval = 1;
+      tooltip = true;
+      on-click = "${config.programs.project-object.package}/bin/project-picker";
+    };
     pulseaudio = baseWaybarConfig.pulseaudio // {
       on-click = "${audioOutputPicker}/bin/audio-output-picker";
       tooltip-format = "{desc}\nClick to choose an audio output";
