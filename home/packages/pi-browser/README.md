@@ -144,6 +144,14 @@ and [Chrome's separate-profile debugging guidance](https://developer.chrome.com/
 `connect` returns `connecting` until the daemon is ready, then `connected:true`
 and the validated task origin. It selects the single matching HTTP(S) task tab
 without navigation/restart or unrelated page capture. Ambiguity fails closed.
+If the human-assisted login redirects to a different task origin, obtain explicit
+approval for that destination, then use `pi-browser connect --origin=https://console.example`.
+This selects exactly one existing tab at that exact origin in the same owned
+browser; it never follows arbitrary redirects, accepts URL paths/credentials,
+downgrades HTTPS, restarts the browser or retargets an approved connection.
+Omitting `--origin` still requires the original task origin. Missing/duplicate
+matches fail closed without printing private page metadata.
+
 Repeated connects reuse only an already-approved live owned daemon, returning
 `connected:true,reused:true` without a new connection, tab command or page read.
 That is connection metadata, not page-health/account/task verification.

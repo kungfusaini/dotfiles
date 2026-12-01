@@ -803,7 +803,26 @@ def private_cli_result(cli, root, env, *args):
         raise ValueError("Runtime browser command failed; private output was suppressed") from None
 
 
-def connect_manual(cli, root, env, browser_executable):
+def connect_origin(url, expected_origin=None):
+    """Select an exact task origin; redirects require explicit caller approval."""
+    value = expected_origin if expected_origin is not None else url
+    if re.search(r"[\x00-\x20\x7f]", value):
+        raise ValueError("Task origin must not contain whitespace or controls")
+    parsed = urllib.parse.urlsplit(value)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError("Runtime connection requires an HTTP(S) task origin")
+    host = "[" + parsed.hostname + "]" if ":" in parsed.hostname else parsed.hostname
+    port = parsed.port
+    origin = parsed.scheme + "://" + host + ((":" + str(port)) if port and
+             (parsed.scheme, port) not in (("http", 80), ("https", 443)) else "")
+    if expected_origin is not None and value != origin:
+        raise ValueError("--origin requires an exact origin, without a path, credentials, query or fragment")
+    if expected_origin is not None and urllib.parse.urlsplit(url).scheme == "https" and parsed.scheme != "https":
+        raise ValueError("Task origin override must not downgrade HTTPS")
+    return origin
+
+
+def connect_manual(cli, root, env, browser_executable, expected_origin=None):
     state = managed_state(root)
     if not state or not state.get("bound", True) or not (state.get("manual") or state.get("runtime")):
         raise ValueError("No owned manual browser is running; open --headed --manual first")
@@ -815,6 +834,8 @@ def connect_manual(cli, root, env, browser_executable):
     if host != os.uname().nodename or pid != str(state["pid"]):
         raise ValueError("Manual profile is not owned by the recorded browser")
     if not state.get("manual"):
+        if expected_origin is not None and connect_origin(state["url"], expected_origin) != state.get("connected_origin", connect_origin(state["url"])):
+            raise ValueError("Origin override cannot retarget an already connected browser")
         # Reuse only a previously approved, still-owned native connection. No
         # CLI page command here: ensureTab can create a tab when one is missing.
         # This is connection metadata, not proof of page/task responsiveness.
@@ -831,13 +852,7 @@ def connect_manual(cli, root, env, browser_executable):
             or config.get("browser", {}).get("remoteEndpoint")):
         raise ValueError("Manual browser configuration changed; reopen explicitly")
     validate_native_settings(config, ["open", "--headed", "--", state["url"]])
-    url = urllib.parse.urlsplit(state["url"])
-    if url.scheme not in ("http", "https") or not url.hostname:
-        raise ValueError("Runtime connection requires an HTTP(S) task URL")
-    host_name = "[" + url.hostname + "]" if ":" in url.hostname else url.hostname
-    port = url.port
-    origin = url.scheme + "://" + host_name + ((":" + str(port)) if port and
-             (url.scheme, port) not in (("http", 80), ("https", 443)) else "")
+    origin = connect_origin(state["url"], expected_origin)
     endpoint = owned_runtime_endpoint(state, profile)
     if not endpoint and state.get("preauthorized"):
         raise ValueError("Owned preauthorized debugging server is unavailable; no consent mode fallback attempted")
@@ -914,6 +929,7 @@ def connect_manual(cli, root, env, browser_executable):
         raise ValueError("Task origin changed; no page content was inspected")
     state["manual"] = False
     state["runtime"] = True
+    state["connected_origin"] = origin
     state.pop("manual_config", None)
     write_json(root / "vivaldi-process.json", state)
     print(json.dumps({"connected": True, "origin": origin}))
@@ -987,11 +1003,16 @@ def run(args, *, cli, browser_executable):
         operation = args[0] if args else ""
         if operation == "connect":
             if args[1:] in (["--help"], ["-h"]):
-                print("pi-browser connect: after handback, attach to the owned preauthorized loopback server without prompts, or request native approval in --native-consent mode; existing connections are reused")
+                print("pi-browser connect [--origin=https://approved.example]: after handback, attach to the same owned browser; redirects require an explicitly approved exact task origin. Existing connections are reused.")
                 return 0
-            if args[1:]:
-                raise ValueError("connect takes no options or URL")
-            return connect_manual(cli, root, env, browser_executable)
+            expected_origin = None
+            if len(args) == 2 and args[1].startswith("--origin="):
+                expected_origin = args[1].split("=", 1)[1]
+            elif len(args) == 3 and args[1] == "--origin":
+                expected_origin = args[2]
+            elif len(args) != 1:
+                raise ValueError("connect accepts only an optional --origin")
+            return connect_manual(cli, root, env, browser_executable, expected_origin)
         manual = bool(operation == "open" and boolean_option(args, "manual"))
         if operation == "open" and not help_only and boolean_option(args, "native-consent") and not manual:
             raise ValueError("--native-consent requires --headed --manual")

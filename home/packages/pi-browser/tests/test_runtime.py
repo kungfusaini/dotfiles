@@ -90,6 +90,63 @@ class RuntimeTests(unittest.TestCase):
             self.assertFalse(current['manual'])
             self.assertEqual(command.call_args_list[1].args[-2:],('tab-select','0'))
 
+    def test_connect_origin_requires_explicit_exact_non_downgraded_origin(self):
+        self.assertEqual(browser.connect_origin('https://login.example/path?private=hidden'), 'https://login.example')
+        self.assertEqual(browser.connect_origin('https://login.example', 'https://console.example'), 'https://console.example')
+        self.assertEqual(browser.connect_origin('http://localhost:8080/task', 'http://localhost:8081'), 'http://localhost:8081')
+        for value in ('', 'https://console.example/', 'https://console.example/path',
+                      'https://console.example?token=hidden', 'https://console.example#fragment',
+                      'https://user:password@console.example', '//console.example',
+                      'javascript:alert(1)', 'https://console.example\n',
+                      ' https://console.example', 'https://console.example:443',
+                      'https://console.example:bad', 'http://console.example'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                browser.connect_origin('https://login.example', value)
+
+    def test_redirect_connection_is_explicit_and_keeps_same_browser(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp); profile=root/'profile'; profile.mkdir()
+            (profile/'SingletonLock').symlink_to(os.uname().nodename+'-123')
+            endpoint='ws://127.0.0.1:9222/devtools/browser/'+'a'*36
+            state={'pid':123,'start':'browser','manual':True,'bound':True,
+                   'profile':str(profile),'url':'https://login.example/?token=hidden',
+                   'runtime_daemon':{'pid':456,'start':'daemon','endpoint':endpoint,'offset':0}}
+            browser.write_json(root/'config.json',{'browser':{'launchOptions':{'executablePath':'vivaldi'}}})
+            (root/'runtime-daemon.log').write_text('Daemon listening on private socket\n')
+            output=io.StringIO()
+            with patch.object(browser,'managed_state',return_value=state), \
+                    patch.object(browser,'runtime_endpoint',return_value=endpoint), \
+                    patch.object(browser,'process_start',return_value='daemon'), \
+                    patch.object(browser,'private_cli_result',side_effect=[0,None,{'origin':'https://console.example'}]) as command, \
+                    patch.object(browser.subprocess,'Popen') as spawn,patch('sys.stdout',output):
+                browser.connect_manual('cli',root,{},'vivaldi','https://console.example')
+                spawn.assert_not_called()
+            selection=command.call_args_list[0].args[-1]
+            self.assertIn('https://console.example',selection)
+            self.assertNotIn('https://login.example',selection)
+            self.assertIn('found.length!==1',selection)
+            current=browser.read_state(root)
+            self.assertEqual(current['pid'],123)
+            self.assertEqual(current['profile'],str(profile))
+            self.assertEqual(current['connected_origin'],'https://console.example')
+            self.assertNotIn('hidden',output.getvalue())
+            with patch.object(browser,'managed_state',return_value=current), \
+                    patch.object(browser,'private_cli_result') as command:
+                with self.assertRaisesRegex(ValueError,'cannot retarget'):
+                    browser.connect_manual('cli',root,{},'vivaldi','https://other.example')
+                command.assert_not_called()
+
+    def test_connect_option_routing(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ,{'PI_SESSION_ID':'origin-options','XDG_STATE_HOME':temp},clear=True), \
+                patch.object(browser,'runtime_root',return_value=Path(temp)/'runtime'/'test'), \
+                patch.object(browser,'connect_manual',return_value=0) as connect:
+            for args in (['connect','--origin=https://console.example'], ['connect','--origin','https://console.example']):
+                self.assertEqual(browser.run(args,cli='cli',browser_executable='vivaldi'),0)
+                self.assertEqual(connect.call_args.args[-1],'https://console.example')
+            for args in (['connect','--origin'], ['connect','--origin=https://console.example','--extra'], ['connect','https://console.example']):
+                with self.assertRaises(ValueError):
+                    browser.run(args,cli='cli',browser_executable='vivaldi')
+
     def test_repeated_connect_reuses_only_owned_approved_daemon_without_page_commands(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp); profile=root/'profile'; profile.mkdir()
