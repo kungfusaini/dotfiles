@@ -6,6 +6,8 @@ Adapted from Matt Pocock's MIT-licensed [to-spec skill](https://github.com/mattp
 
 This adaptation drops the upstream setup requirement, mandatory test-seam interview, exhaustive user-story template and automatic external publication. It preserves accepted requirements, unresolved questions and deferrals separately. New issues stay To Do; neither the command nor its output authorizes implementation. Existing TODO files are not migrated.
 
+Before accessing records, the skill requires the read-only `project-backlog enabled` probe; opt-out and invalid/unavailable stores receive an unsaved draft without initialization. Qualified context links preserve project/stream ownership; native parent/dependency fields remain same-store only. Optional `/to-tickets` handles a deliberate approved breakdown, reusing issues created here rather than duplicating them. See [the planning integration contract](../to-tickets/README.md).
+
 The prompt alias only loads the skill; it is not a new orchestration engine. Runtime and record access are inherited from the existing scoped CLI. The skill remains explicit-only.
 
 ## Checks

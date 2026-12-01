@@ -62,10 +62,10 @@ test('local spec/issue synthesis, reuse, and disabled-scope draft', { skip: proc
   const sentinelHashes = [hash(readFileSync(sentinelTask)), hash(readFileSync(sentinelDoc))];
   const calls = [];
   let disabled = false;
-  const allowed = new Set(['task list', 'task view', 'task create', 'task edit', 'doc list', 'doc view', 'doc create', 'doc update']);
+  const allowed = new Set(['enabled', 'task list', 'task view', 'task create', 'task edit', 'doc list', 'doc view', 'doc create', 'doc update']);
   const tool = {
     name: 'project_backlog', label: 'Disposable scoped Backlog CLI',
-    description: 'Run project-backlog with an argv array, without a shell. Only task/doc list, view, create, edit/update and help are available, against the attached disposable scope. No execution, file, browser, config or service tools are available.',
+    description: 'Run project-backlog with an argv array, without a shell. Only the read-only enabled probe, task/doc list, view, create, edit/update and help are available, against the attached disposable scope. No execution, file, browser, config or service tools are available.',
     parameters: Type.Object({ args: Type.Array(Type.String()) }),
     execute: async (_id, { args }) => {
       assert.ok(calls.length < 65, 'Bound the model trial to 65 tool calls');

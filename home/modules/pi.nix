@@ -111,6 +111,11 @@ in
     source = ../config/pi/skills/to-spec;
     recursive = true;
   };
+  xdg.configFile."pi/agent/prompts/to-tickets.md".source = ../config/pi/prompts/to-tickets.md;
+  xdg.configFile."pi/agent/skills/to-tickets" = {
+    source = ../config/pi/skills/to-tickets;
+    recursive = true;
+  };
   xdg.configFile."pi/agent/skills/nanogpt/SKILL.md".source = ../config/pi/skills/nanogpt/SKILL.md;
   xdg.configFile."pi/agent/skills/workstream/SKILL.md".source = ../config/pi/skills/workstream/SKILL.md;
   xdg.configFile."pi/agent/skills/browser/SKILL.md".source = ../config/pi/skills/browser/SKILL.md;
