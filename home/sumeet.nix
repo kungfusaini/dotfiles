@@ -135,10 +135,47 @@ in
       # New projects get PM records at creation; existing projects retain their policy.
       newProjects = true;
       defaultPorts = [ 16600 19999 ];
-      # Whole Command Center, including future streams. Other projects are unchanged.
+      # Approved working-record cutover: prepared projects inherit PM in future streams.
+      # Elijah and Arcane Codex remain deferred while their live records are reconciled.
       projects = [{
         projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";
         ports = [ 16421 16520 ];
+      } {
+        # Project Midguard
+        projectId = "77f5e722-c1a6-4016-966d-b1c8f0824d33";
+        ports = [ 22000 22099 ];
+      } {
+        # Reliq
+        projectId = "ac5fbc20-b262-446a-9bf8-600a349d751e";
+        ports = [ 22100 22199 ];
+      } {
+        # Personal Website
+        projectId = "fd74829a-b584-46df-9815-ff77adbcf12b";
+        ports = [ 22200 22299 ];
+      } {
+        # Machine
+        projectId = "3cdd2a27-be51-451c-bfa1-0e181e942198";
+        ports = [ 22300 22399 ];
+      } {
+        # Life Atlas
+        projectId = "e4485711-9787-4271-b7b7-11eebe72997c";
+        ports = [ 22400 22499 ];
+      } {
+        # Personal Admin
+        projectId = "92f1c3ae-c2b1-40cd-8b20-3118ed1746b7";
+        ports = [ 22500 22599 ];
+      } {
+        # Noema
+        projectId = "3d050b93-da3d-4247-a4ba-f9f3ec0eaf46";
+        ports = [ 22600 22699 ];
+      } {
+        # Venture Workspace
+        projectId = "f7051f30-9898-4d22-b27e-cb3987e33fbb";
+        ports = [ 22700 22799 ];
+      } {
+        # Corda
+        projectId = "9e10003f-0e92-458d-b197-0ae0716ab56d";
+        ports = [ 22800 22899 ];
       }];
       # Keep the established Agents viewer's URL and service identity.
       scopes = [{
