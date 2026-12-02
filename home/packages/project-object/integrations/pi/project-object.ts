@@ -1362,6 +1362,7 @@ export default function projectObjectExtension(pi: ExtensionAPI) {
         `Project home: ${project.projectHome}`,
         `Main directory: ${mainDirectory}`,
         "Reply concisely under exactly these headings: What we were doing; Where we left off; What's next.",
+        "Describe work in plain language, using meaningful names or short descriptions rather than ticket or record IDs. Do not use IDs as shorthand or require me to look them up to understand the update. Include an ID only when needed to locate a record, alongside its plain-language description; apply this to issues, drafts and documents.",
         "Prefer concrete recent evidence. If the records are sparse, say what you inferred from Git rather than filling space with general project background.",
         optionalFocus ? `Pay particular attention to: ${optionalFocus}` : "",
       ].filter(Boolean).join("\n"));

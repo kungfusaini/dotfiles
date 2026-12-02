@@ -428,6 +428,14 @@ console.log(JSON.stringify({ existedBefore, existsAfter: fs.existsSync(snapshot)
         self.assertIn("worklogs/events.jsonl", prompt)
         self.assertIn("Do not introduce or explain the project", prompt)
         self.assertIn("picker follow-up", prompt)
+        self.assert_readable_catchup(prompt)
+
+    def assert_readable_catchup(self, prompt):
+        self.assertIn("Describe work in plain language", prompt)
+        self.assertIn("meaningful names or short descriptions rather than ticket or record IDs", prompt)
+        self.assertIn("Do not use IDs as shorthand", prompt)
+        self.assertIn("Include an ID only when needed to locate a record, alongside its plain-language description", prompt)
+        self.assertIn("apply this to issues, drafts and documents", prompt)
 
     def backlog_probe(self, status):
         helper = self.root / "project-backlog"
@@ -451,6 +459,7 @@ console.log(JSON.stringify({ existedBefore, existsAfter: fs.existsSync(snapshot)
         prompt = json.loads(result.stdout)
         self.assertEqual(json.loads(calls.read_text()), ["enabled", "--project-id", self.project_id, "--stream-id", stream_id])
         self.assertIn("current issues through project-backlog", prompt)
+        self.assert_readable_catchup(prompt)
         self.assertIn("task list --plain --max-count 12", prompt)
         self.assertIn("draft list --plain --max-count 8", prompt)
         self.assertIn("doc list --plain --max-count 12", prompt)
@@ -472,6 +481,7 @@ console.log(JSON.stringify({ existedBefore, existsAfter: fs.existsSync(snapshot)
                 prompt = json.loads(result.stdout)
                 self.assertIn("then TODO.md as the current task list and NOTES.md only when relevant", prompt)
                 self.assertNotIn("draft list", prompt)
+                self.assert_readable_catchup(prompt)
         self.assertEqual(json.loads(calls.read_text()), ["enabled", "--project-id", self.project_id])
 
     def test_new_pm_project_never_falls_back_to_todo_when_helper_is_missing_or_opted_out(self):
@@ -484,6 +494,7 @@ console.log(JSON.stringify({ existedBefore, existsAfter: fs.existsSync(snapshot)
             self.assertIn('availability could not be verified',prompt)
             self.assertNotIn('then TODO.md as the current task list',prompt)
             self.assertIn('Do not call project-backlog record commands',prompt)
+            self.assert_readable_catchup(prompt)
         result=self.node('console.log(JSON.stringify(m.resolveProject()))',{'PROJECT_OBJECT_ID':self.project_id})
         self.assertEqual(json.loads(result.stdout)['project']['workingRecords'],'backlog')
 
