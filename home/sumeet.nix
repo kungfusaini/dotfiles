@@ -145,6 +145,11 @@ in
         projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";
         streamId = "b5c4f742-e090-438c-8110-2af5bf59f1de";
         port = 16420;
+      } {
+        # Elijah: opt in Logging & Observability only, not sibling streams.
+        projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
+        streamId = "ac70918f-7624-4484-99ec-88c34f9aaeee";
+        port = 16521;
       }];
     };
   };
