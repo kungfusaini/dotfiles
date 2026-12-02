@@ -1,0 +1,149 @@
+"""Opt-in built native HTTP/UI integration; all records, servers and browsers are disposable."""
+import json
+import os
+from pathlib import Path
+import socket
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+import uuid
+
+ROOT = Path(__file__).parent.resolve()
+
+@unittest.skipUnless(os.environ.get('BACKLOG_TEST_BINARY'), 'set BACKLOG_TEST_BINARY to the patched native Backlog')
+class NativeConnectedTests(unittest.TestCase):
+    def test_native_http_and_optional_headless_ui(self):
+        cache = Path.home() / '.cache/command-center-evaluations'
+        cache.mkdir(parents=True, exist_ok=True)
+        root = Path(tempfile.mkdtemp(prefix='connected-ui.', dir=cache))
+        print(f'Connected HTTP/UI artifacts: {root}', flush=True)
+        project, alpha, beta = [str(uuid.uuid4()) for _ in range(3)]
+        data = root / 'data'; home = data / 'projects' / project
+        home.mkdir(parents=True)
+        (data / 'projects.json').write_text(json.dumps({'version': 1, 'projects': [{'id': project, 'name': 'Fixture project', 'mainDirectory': str(root)}]}))
+        streams = [{'id': alpha, 'name': 'Alpha'}, {'id': beta, 'name': 'Beta'}]
+        (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': streams}))
+        ports = []
+        for _ in range(3):
+            with socket.socket() as s:
+                s.bind(('127.0.0.1', 0)); ports.append(s.getsockname()[1])
+        scopes = [{'projectId': project, 'streamId': key if key != project else None, 'port': port} for key, port in zip([project, alpha, beta], ports)]
+        config = root / 'settings.json'; config.write_text(json.dumps({'binary': os.environ['BACKLOG_TEST_BINARY'], 'scopes': scopes, 'projects': []}))
+        env = {**os.environ, 'PROJECT_OBJECT_DATA_DIR': str(data), 'PROJECT_BACKLOG_CONFIG': str(config), 'PYTHONPATH': str(ROOT.parent / 'project-object/lib'), 'PYTHONDONTWRITEBYTECODE': '1'}
+        stores = {}
+        for key, name in [(project, 'Fixture project'), (alpha, 'Alpha'), (beta, 'Beta')]:
+            scope_home = home if key == project else home / 'streams' / key
+            store = scope_home / 'issues'; store.mkdir(parents=True); stores[key] = store
+            child_env = {**env, 'BACKLOG_CWD': str(store)}
+            subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'init', name + ' — Issues', '--defaults', '--no-git', '--integration-mode', 'none', '--auto-open-browser', 'false'], cwd=store, env=child_env, check=True, capture_output=True, timeout=30)
+            subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'create', name + ' work', '--plain'], cwd=store, env=child_env, check=True, capture_output=True, timeout=15)
+            subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'doc', 'create', name + ' documentation', '--plain'], cwd=store, env=child_env, check=True, capture_output=True, timeout=15)
+        subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'doc', 'update', 'doc-1', '--content', f'# Project goal\nSupports http://127.0.0.1:{ports[1]}/tasks/TASK-1/alpha-work'], cwd=stores[project], env={**env, 'BACKLOG_CWD': str(stores[project])}, check=True, capture_output=True)
+        # Explicit owner-open may start a server, but no real user service/window is touched.
+        fakebin = root / 'bin'; fakebin.mkdir()
+        (fakebin / 'systemctl').write_text('#!/bin/sh\nexit 0\n'); (fakebin / 'systemctl').chmod(0o755)
+        fixture_bridge = fakebin / 'project-backlog'
+        shutil.copyfile(ROOT / 'project-backlog.py', fixture_bridge); fixture_bridge.chmod(0o755)
+        shutil.copyfile(ROOT / 'connected_records.py', fakebin / 'connected_records.py')
+        env['PATH'] = str(fakebin) + ':' + os.environ['PATH']
+        url = f'http://127.0.0.1:{ports[0]}'
+        server_log = (root / 'server.log').open('w')
+        server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', project], env=env, stdout=server_log, stderr=server_log)
+        alpha_server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', alpha], env=env, stdout=server_log, stderr=server_log)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        def request(path, body=None, headers=None):
+            req = urllib.request.Request(url + path, data=json.dumps(body).encode() if body is not None else None, headers={'Content-Type': 'application/json', **(headers or {})})
+            with opener.open(req, timeout=30) as response:
+                self.assertEqual(response.headers.get('Cache-Control'), 'no-store')
+                return json.load(response)
+        browser_env = {**os.environ, 'PI_SESSION_ID': 'connected-ui-' + uuid.uuid4().hex}
+        browser_open = False
+        def browser(*args):
+            r = subprocess.run(['pi-browser', *args], env=browser_env, capture_output=True, text=True, timeout=90)
+            with (root / 'browser.log').open('a') as log: log.write('COMMAND ' + args[0] + '\n' + r.stdout + r.stderr + '\n')
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout
+        try:
+            deadline = time.monotonic() + 25
+            while True:
+                try:
+                    first = request('/api/connected'); break
+                except (OSError, ValueError) as error:
+                    if server.poll() is not None or time.monotonic() > deadline:
+                        detail = error.read().decode() if isinstance(error, urllib.error.HTTPError) else str(error)
+                        self.fail((root / 'server.log').read_text() + '\nAPI: ' + detail)
+                    time.sleep(0.1)
+            self.assertEqual(len(first['scopes']), 3)
+            self.assertTrue(all(not s.get('error') for s in first['scopes']))
+            self.assertEqual(len([r for r in first['records'] if r['id'] == 'TASK-1']), 3)
+            self.assertEqual(len(set(r['key'] for r in first['records'])), 6)
+            self.assertTrue(request('/api/connected/capabilities')['enabled'])
+            for headers in [{'Origin': 'https://foreign.invalid'}, {'Host': 'foreign.invalid'}]:
+                with self.assertRaises(urllib.error.HTTPError) as error: request('/api/connected', headers=headers)
+                self.assertEqual(error.exception.code, 403)
+            if os.environ.get('BACKLOG_CONNECTED_UI') == '1':
+                browser('open', url + '/connected'); browser_open = True
+                code = f'''async page => {{
+                  await page.getByRole('heading', {{name: 'Connected work', exact: true}}).waitFor();
+                  await page.getByRole('button', {{name: 'Alpha / TASK-1: Alpha work', exact: true}}).waitFor();
+                  await page.getByRole('button', {{name: 'Beta / TASK-1: Beta work', exact: true}}).waitFor();
+                  await page.getByRole('combobox', {{name: 'Scope', exact: true}}).selectOption('{alpha}');
+                  const board = page.getByRole('region', {{name: 'Project board', exact: true}});
+                  if (await board.getByRole('button').count() !== 1) throw Error('stream filter did not isolate ownership');
+                  const context = page.getByRole('region', {{name: 'Related project and stream context', exact: true}});
+                  await context.getByRole('button', {{name: /Fixture project.*doc-1/}}).waitFor();
+                  await page.getByRole('button', {{name: 'Documentation (1)', exact: true}}).click();
+                  const card = page.getByRole('button', {{name: 'Alpha / doc-1: Alpha documentation', exact: true}});
+                  await card.focus(); await card.press('Enter');
+                  await page.getByRole('region', {{name: 'Selected record', exact: true}}).getByRole('heading', {{name: 'Alpha documentation', exact: true}}).waitFor();
+                  const viewerTitle = await page.title();
+                  await page.getByRole('button', {{name: 'Open in owning editor', exact: true}}).click();
+                  const frame = page.frameLocator('iframe[title="Alpha owning editor"]');
+                  await frame.getByRole('button', {{name: 'Edit', exact: true}}).click();
+                  await frame.locator('textarea').fill('Owner-edited source document');
+                  await frame.getByRole('button', {{name: 'Save', exact: true}}).click();
+                  await frame.getByRole('button', {{name: 'Edit', exact: true}}).waitFor();
+                  if (await page.title() !== viewerTitle) throw Error('cross-owner editing changed the workspace viewer identity');
+                  if (!page.url().includes('/connected')) throw Error('left the original scope viewer');
+                  await page.getByRole('button', {{name: 'Close owning editor', exact: true}}).click();
+                  await page.getByRole('button', {{name: 'Close record', exact: true}}).click();
+                  await page.getByRole('textbox', {{name: 'Search connected work', exact: true}}).fill('no-such-record');
+                  if (await page.getByRole('region', {{name: 'Project documentation', exact: true}}).getByRole('button').count()) throw Error('search did not filter documents');
+                  await page.getByRole('textbox', {{name: 'Search connected work', exact: true}}).fill('');
+                  await page.screenshot({{path: '{root}/connected-view.png', fullPage: true}});
+                  return {{projectBoard: true, streamFilter: true, parentContext: true, documents: true, keyboard: true, search: true, embeddedOwnerEdit: true, viewerIdentityRetained: true}};
+                }}'''
+                browser('run-code', code)
+            # Refresh reads actual owner edits, not copied cards.
+            subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'edit', 'TASK-1', '--title', 'Alpha updated'], cwd=stores[alpha], env={**env, 'BACKLOG_CWD': str(stores[alpha])}, check=True, capture_output=True)
+            refreshed = request('/api/connected')
+            self.assertTrue(any(r['scope'] == alpha and r['title'] == 'Alpha updated' for r in refreshed['records']))
+            if browser_open: self.assertTrue(any(r['scope'] == alpha and 'Owner-edited source document' in r['content'] for r in refreshed['records']))
+            # Existing owner editor navigation returns its precise URL, no copied issue.
+            own = next(r for r in refreshed['records'] if r['scope'] == project and r['kind'] == 'task')
+            opened = request('/api/connected/open', {'key': own['key']})
+            self.assertEqual(opened['url'], url + '/tasks/TASK-1')
+            stale = next(r for r in refreshed['records'] if r['scope'] == beta)
+            streams[1]['archivedAt'] = '2026-01-01'; (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': streams}))
+            self.assertEqual(len(request('/api/connected')['scopes']), 2)
+            with self.assertRaises(urllib.error.HTTPError) as error: request('/api/connected/open', {'key': stale['key']})
+            self.assertEqual(error.exception.code, 503)
+            (stores[alpha] / 'backlog/tasks').rename(stores[alpha] / 'backlog/missing-tasks')
+            incomplete = request('/api/connected')
+            self.assertTrue(next(s for s in incomplete['scopes'] if s['key'] == alpha)['error'])
+            (home / 'streams.json').write_text('{')
+            with self.assertRaises(urllib.error.HTTPError): request('/api/connected')
+            if browser_open:
+                browser('run-code', "async page => { await page.getByRole('button', {name: 'Refresh', exact: true}).click(); await page.getByRole('alert').filter({hasText: 'Refresh failed'}).waitFor(); return {failedSnapshotVisible: true}; }")
+            (root / 'result.json').write_text(json.dumps({'http': True, 'duplicateIds': True, 'originGuards': True, 'ownerEditRefresh': True, 'guardedOwnerOpen': True, 'archiveNavigationRejected': True, 'partialCoverage': True, 'corruptRegistryRejected': True, 'headlessUi': browser_open}))
+        finally:
+            if browser_open: browser('close')
+            alpha_server.terminate(); server.terminate()
+            alpha_server.wait(timeout=10); server.wait(timeout=10); server_log.close()
+
+if __name__ == '__main__': unittest.main()

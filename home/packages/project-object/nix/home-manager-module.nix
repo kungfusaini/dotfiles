@@ -3,8 +3,18 @@
 let
   cfg = config.programs.project-object;
   package = cfg.package;
+  # Reuse the pinned native Backlog UI/parser; add only guarded connected routes/page.
+  connectedBacklog = cfg.backlog.package.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      ${pkgs.python3}/bin/python ${../../project-backlog/native}/patch.py .
+    '';
+    installCheckPhase = (old.installCheckPhase or "") + ''
+      bun test src/connected/model.test.ts
+      bun --check
+    '';
+  });
   backlogLauncher = pkgs.callPackage ../../project-backlog {
-    backlog = cfg.backlog.package;
+    backlog = connectedBacklog;
     inherit (cfg.backlog) scopes projects;
   };
   backlogServices = lib.listToAttrs (lib.concatMap (scope:
@@ -110,7 +120,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    home.packages = [ package ] ++ lib.optionals cfg.backlog.enable [ backlogLauncher cfg.backlog.package ];
+    home.packages = [ package ] ++ lib.optionals cfg.backlog.enable [ backlogLauncher connectedBacklog ];
     systemd.user.services = lib.mkIf cfg.backlog.enable (backlogServices // backlogTemplates);
     assertions = lib.optionals cfg.backlog.enable [
       {

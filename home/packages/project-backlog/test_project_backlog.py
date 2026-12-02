@@ -188,7 +188,7 @@ class ScopeTests(unittest.TestCase):
         with mock.patch.object(bridge, "viewer_exists", side_effect=[False, True]), mock.patch.object(bridge, "ensure_store", return_value=(self.stream_home / "issues", "Alpha · Work")), mock.patch.object(bridge, "project_name", return_value="Changed display name"), mock.patch.object(bridge, "api_project_name", return_value="Changed display name") as ready, mock.patch.object(bridge.subprocess, "run") as run:
             bridge.show(self.config, self.scope)
         launch = run.call_args_list[1]
-        self.assertEqual(launch.args[0], ["project-workspace-exec", "project-browser", "open", "http://127.0.0.1:16420/tasks"])
+        self.assertEqual(launch.args[0], ["project-workspace-exec", "project-browser", "open", "http://127.0.0.1:16420/connected"])
         self.assertEqual(launch.kwargs["env"]["PROJECT_OBJECT_WORKSPACE_NAME"], "Alpha · Work")
         ready.assert_called_once_with(self.scope)
 

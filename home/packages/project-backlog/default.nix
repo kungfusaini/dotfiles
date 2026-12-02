@@ -13,6 +13,7 @@ in stdenvNoCC.mkDerivation {
   installPhase = ''
     mkdir -p "$out/bin" "$out/lib"
     cp project-backlog.py "$out/bin/project-backlog"
+    cp connected_records.py "$out/bin/connected_records.py"
     cp ${../project-object/lib/project_object.py} "$out/lib/project_object.py"
     cat > "$out/lib/settings.json" <<'JSON'
     ${settings}
