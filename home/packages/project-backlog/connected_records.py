@@ -166,6 +166,18 @@ def manifest(bridge, config, source):
             'currentScope': bridge.scope_key(source), 'scopes': result}
 
 
+def validate_owner(bridge, config, source):
+    """Fresh, non-initializing check immediately before a native API mutation.
+
+    Do not cache this result: a server/editor can outlive its registered scope.
+    """
+    _, scopes = candidates(bridge, config, source)
+    if not any(bridge.scope_key(scope) == bridge.scope_key(source) for scope, _ in scopes):
+        raise RuntimeError('Owner is not active or opted in')
+    store_snapshot(bridge, source)
+    return {'writable': True}
+
+
 def open_owner(bridge, config, source, target):
     _, scopes = candidates(bridge, config, source)
     scope = next((s for s, _ in scopes if bridge.scope_key(s) == target), None)

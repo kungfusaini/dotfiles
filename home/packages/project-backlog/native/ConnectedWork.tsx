@@ -11,7 +11,13 @@ export default function ConnectedWork() {
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
-  const [editor, setEditor] = useState<{key: string; url: string} | null>(null);
+  const [editor, setEditor] = useState<{key: string; url: string; owner: string} | null>(null);
+  const [editorSuspended, setEditorSuspended] = useState(false);
+  const editorEpoch = useRef(0);
+  const detailRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const scopeRef = useRef<HTMLSelectElement | null>(null);
+  const openButtonRef = useRef<HTMLButtonElement | null>(null);
   const [openError, setOpenError] = useState('');
   const request = useRef<AbortController | null>(null);
   const refresh = useCallback(async () => {
@@ -38,8 +44,50 @@ export default function ConnectedWork() {
   const owned = view.owned.filter(matches);
   const context = view.context.filter(matches);
   const detail = data?.records.find(r => r.key === selected);
+  const editorUnavailable = Boolean(error) || Boolean(editor && !data?.records.some(r => r.key === editor.key));
+  useEffect(() => {
+    // Suspend rather than destroy an iframe's unsaved draft. Recovery never silently
+    // resumes it: the user explicitly revalidates with Resume owning editor.
+    if (editorUnavailable) {
+      editorEpoch.current++; setEditorSuspended(true); setOpening(false);
+    }
+  }, [editorUnavailable]);
+  const revealDetail = () => {
+    detailRef.current?.scrollIntoView({block: 'start'});
+    detailRef.current?.focus({preventScroll: true});
+  };
+  useEffect(() => { if (selected) revealDetail(); }, [selected]);
+  const closeEditor = () => {
+    editorEpoch.current++;
+    setEditor(null); setEditorSuspended(false); setOpening(false);
+  };
+  const selectRecord = (key: string, trigger?: HTMLElement) => {
+    if (trigger) triggerRef.current = trigger;
+    if (selected !== key) closeEditor();
+    setSelected(key); setOpenError('');
+    if (selected === key) revealDetail();
+  };
+  const closeDetail = () => {
+    closeEditor(); setSelected(null);
+    requestAnimationFrame(() => {
+      const trigger = triggerRef.current;
+      if (trigger?.isConnected) {
+        trigger.focus({preventScroll: true}); trigger.scrollIntoView({block: 'nearest'});
+      } else {
+        scopeRef.current?.focus();
+      }
+    });
+  };
+  const closeOwningEditor = () => {
+    closeEditor();
+    const openButton = openButtonRef.current;
+    if (openButton && !openButton.disabled) openButton.focus();
+    else if (detailRef.current) detailRef.current.focus();
+    else scopeRef.current?.focus();
+  };
   const columns = [...new Set([...(data?.scopes.filter(s => scope === 'all' || s.key === scope).flatMap(s => s.statuses) ?? []), ...owned.filter(r => r.kind === 'task').map(r => r.status)])];
   async function openRecord(r: RecordItem) {
+    const epoch = ++editorEpoch.current;
     setOpening(true); setOpenError('');
     try {
       const response = await fetch('/api/connected/open', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key: r.key})});
@@ -47,11 +95,13 @@ export default function ConnectedWork() {
       if (!response.ok) throw Error(value.error || 'Owner editor unavailable');
       // Keep the workspace viewer's origin/title stable. Crossing to another owner at
       // top level would defeat the existing exact-workspace viewer retention check.
-      setEditor({key: r.key, url: value.url});
-    } catch (e) { setOpenError(e instanceof Error ? e.message : 'Open failed'); }
-    finally { setOpening(false); }
+      if (epoch === editorEpoch.current) {
+        setEditor({key: r.key, url: value.url, owner: r.owner}); setEditorSuspended(false);
+      }
+    } catch (e) { if (epoch === editorEpoch.current) setOpenError(e instanceof Error ? e.message : 'Open failed'); }
+    finally { if (epoch === editorEpoch.current) setOpening(false); }
   }
-  const card = (r: RecordItem, isContext = false) => <button type="button" key={r.key} onClick={() => {setSelected(r.key); setOpenError('');}} className="w-full rounded-control border border-line bg-surface p-3 text-left text-ink hover:bg-hover focus-ring" aria-label={`${r.owner} / ${r.id}: ${r.title}`}>
+  const card = (r: RecordItem, isContext = false) => <button type="button" key={r.key} onClick={event => selectRecord(r.key, event.currentTarget)} className="w-full rounded-control border border-line bg-surface p-3 text-left text-ink hover:bg-hover focus-ring" aria-label={`${r.owner} / ${r.id}: ${r.title}`}>
     <span className="block text-xs text-ink-3">{isContext ? 'Linked context · ' : ''}{r.owner} / {r.id}</span>
     <span className="block font-medium mt-1">{r.title}</span>
     <span className="block text-xs text-ink-2 mt-2">{r.kind} · {r.status}{r.parent ? ` · Parent ${r.parent}` : ''}{r.children ? ` · ${r.children} direct children` : ''}{r.dependencies.length ? ` · ${r.dependencies.length} local prerequisites` : ''}</span>
@@ -61,7 +111,7 @@ export default function ConnectedWork() {
       <div><h1 className="text-2xl font-semibold">Connected work</h1><p className="text-sm text-ink-2 mt-1">{data?.projectName ?? 'Project'} · One set of records, project-wide or focused on a stream.</p></div>
       <button type="button" className="rounded-control border border-line px-3 py-2 focus-ring" onClick={() => void refresh()} disabled={busy}>{busy ? 'Refreshing…' : 'Refresh'}</button>
     </header>
-    {error && <p role="alert" className="border border-line rounded-control p-3">Refresh failed: {error}. {data ? 'Showing stale last-known data; editing links are disabled until refresh succeeds.' : 'No coverage is available. This is not an empty project.'}</p>}
+    {error && <p role="alert" className="border border-line rounded-control p-3">Refresh failed: {error}. {data ? 'Showing stale last-known data; editing is suspended. Refresh successfully, then explicitly resume the owning editor.' : 'No coverage is available. This is not an empty project.'}</p>}
     {data && <>
       <section aria-label="Scope coverage" className="text-sm text-ink-2">
         <p>{data.scopes.filter(s => !s.error).length} of {data.scopes.length} active opted-in scopes loaded · {new Date(data.loadedAt).toLocaleString()} · refreshes every 15 seconds while visible.</p>
@@ -69,7 +119,7 @@ export default function ConnectedWork() {
         <p>Archived scopes and archived records are excluded. Statuses are owner-set; local prerequisites do not prove cross-stream readiness.</p>
       </section>
       <div className="flex flex-wrap gap-3 items-end">
-        <label className="text-sm">Scope<select aria-label="Scope" value={scope} onChange={e => update('scope', e.target.value)} className="block bg-surface border border-line rounded-control p-2 focus-ring">
+        <label className="text-sm">Scope<select ref={scopeRef} aria-label="Scope" value={scope} onChange={e => update('scope', e.target.value)} className="block bg-surface border border-line rounded-control p-2 focus-ring">
           <option value="all">Whole project · all streams</option>{data.scopes.map(s => <option key={s.key} value={s.key}>{s.streamId ? s.name : `${s.name} · Project-owned`}{s.error ? ' (unavailable)' : ''}</option>)}
         </select></label>
         <label className="text-sm flex-1">Search work and documentation<input aria-label="Search connected work" value={query} onChange={e => setQuery(e.target.value)} className="block w-full bg-surface border border-line rounded-control p-2 focus-ring" placeholder="Title, owner, ID or document text" /></label>
@@ -78,22 +128,27 @@ export default function ConnectedWork() {
         <button className="border border-line rounded-control px-3 py-2 focus-ring" aria-pressed={tab === 'board'} onClick={() => update('tab', 'board')}>Board ({view.owned.filter(r => r.kind === 'task').length})</button>
         <button className="border border-line rounded-control px-3 py-2 focus-ring" aria-pressed={tab === 'documents'} onClick={() => update('tab', 'documents')}>Documentation ({view.owned.filter(r => r.kind !== 'task').length})</button>
       </nav>
-      {selected && <section aria-label="Selected record" className="border border-line rounded-control bg-surface p-4 space-y-3">
-        <button className="border border-line rounded-control px-3 py-1 focus-ring" onClick={() => setSelected(null)}>Close record</button>
+      {selected && <section ref={detailRef} tabIndex={-1} aria-label="Selected record" onKeyDown={event => {if (event.key === 'Escape') {event.stopPropagation(); closeDetail();}}} className="border border-line rounded-control bg-surface p-4 space-y-3 focus-ring">
+        <button className="border border-line rounded-control px-3 py-1 focus-ring" onClick={closeDetail}>Close record</button>
         {detail ? <>
           <h2 className="text-xl font-semibold">{detail.title}</h2><p>{detail.owner} / {detail.id} · {detail.kind} · {detail.status}</p>
-          <button className="border border-line rounded-control px-3 py-2 focus-ring" disabled={Boolean(error) || opening} onClick={() => void openRecord(detail)}>{opening ? 'Opening owner…' : 'Open in owning editor'}</button>
-          {openError && <p role="alert">{openError}</p>}
-          {editor?.key === detail.key && <section aria-label="Owning editor" className="space-y-2">
-            <div className="flex gap-3 items-center"><strong>{detail.owner} · existing owner editor</strong><button className="border border-line rounded-control px-3 py-1 focus-ring" onClick={() => setEditor(null)}>Close owning editor</button></div>
-            <iframe title={`${detail.owner} owning editor`} src={editor.url} className="w-full border border-line rounded-control" style={{height: '75vh'}} />
-          </section>}
+          <button ref={openButtonRef} className="border border-line rounded-control px-3 py-2 focus-ring" disabled={Boolean(error) || opening} onClick={() => void openRecord(detail)}>{opening ? 'Opening owner…' : editor?.key === detail.key && editorSuspended ? 'Resume owning editor' : 'Open in owning editor'}</button>
+        </> : <p role="status">This record or its owner is no longer available. Refresh or choose another record.</p>}
+        {openError && <p role="alert">{openError}</p>}
+        {editor?.key === selected && <section aria-label="Owning editor" className="space-y-2">
+          <div className="flex gap-3 items-center"><strong>{editor.owner} · existing owner editor</strong><button className="border border-line rounded-control px-3 py-1 focus-ring" onClick={closeOwningEditor}>Close owning editor</button></div>
+          {(editorUnavailable || editorSuspended) && <p role="status">Owning editor suspended. Its draft is retained; refresh successfully and resume explicitly before editing.</p>}
+          <div inert={editorUnavailable || editorSuspended} aria-hidden={editorUnavailable || editorSuspended} className={editorUnavailable || editorSuspended ? 'opacity-50 pointer-events-none' : ''}>
+            <iframe title={`${editor.owner} owning editor`} src={editor.url} className="w-full border border-line rounded-control" style={{height: '75vh'}} />
+          </div>
+        </section>}
+        {detail && <>
           {detail.parent && <p>Same-store parent: {detail.parent}</p>}
           {detail.dependencies.length > 0 && <p>Same-store prerequisites: {detail.dependencies.join(', ')}. No global readiness is inferred.</p>}
-          {detail.connections.length > 0 && <div><h3 className="font-semibold">Linked records (context unless explicitly a native parent/prerequisite)</h3><ul>{detail.connections.map(key => {const linked = data.records.find(r => r.key === key); return linked && <li key={key}><button className="underline text-left focus-ring" onClick={() => setSelected(key)}>{linked.owner} / {linked.id} — {linked.title}</button></li>;})}</ul></div>}
+          {detail.connections.length > 0 && <div><h3 className="font-semibold">Linked records (context unless explicitly a native parent/prerequisite)</h3><ul>{detail.connections.map(key => {const linked = data.records.find(r => r.key === key); return linked && <li key={key}><button className="underline text-left focus-ring" onClick={() => selectRecord(key)}>{linked.owner} / {linked.id} — {linked.title}</button></li>;})}</ul></div>}
           {detail.unresolved.length > 0 && <div><h3 className="font-semibold">Unindexed or unavailable references</h3><ul className="break-words">{detail.unresolved.map((value, i) => <li key={i}>{value}</li>)}</ul></div>}
           <pre className="whitespace-pre-wrap break-words font-sans text-sm border-t border-line pt-3">{detail.content}</pre>
-        </> : <p role="status">This record or its owner is no longer available. Refresh or choose another record.</p>}
+        </>}
       </section>}
       {tab === 'board' ? <section aria-label="Project board" className="flex gap-4 overflow-x-auto pb-3">
         {columns.map(status => <section key={status} aria-label={`${status} column`} className="min-w-72 w-80 shrink-0 space-y-2">

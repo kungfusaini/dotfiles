@@ -87,16 +87,33 @@ class NativeConnectedTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as error: request('/api/connected', headers=headers)
                 self.assertEqual(error.exception.code, 403)
             if os.environ.get('BACKLOG_CONNECTED_UI') == '1':
+                # Enough cards to reproduce selection below the viewport, not just at the top.
+                for n in range(12):
+                    subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'create', f'Long board item {n}', '--plain'], cwd=stores[project], env={**env, 'BACKLOG_CWD': str(stores[project])}, check=True, capture_output=True)
                 browser('open', url + '/connected'); browser_open = True
                 code = f'''async page => {{
                   await page.getByRole('heading', {{name: 'Connected work', exact: true}}).waitFor();
                   await page.getByRole('button', {{name: 'Alpha / TASK-1: Alpha work', exact: true}}).waitFor();
                   await page.getByRole('button', {{name: 'Beta / TASK-1: Beta work', exact: true}}).waitFor();
+                  const lastCard = page.getByRole('region', {{name:'Project board',exact:true}}).getByRole('button').last();
+                  await lastCard.click();
+                  const detail = page.getByRole('region', {{name:'Selected record',exact:true}});
+                  await detail.waitFor();
+                  const box = await detail.getByRole('heading', {{level:2}}).boundingBox();
+                  if (!box || box.y < 0 || box.y >= page.viewportSize().height) throw Error('selected detail was not revealed');
+                  await page.waitForFunction(el => el === document.activeElement, await detail.elementHandle());
+                  await detail.press('Escape');
+                  await page.waitForFunction(el => el === document.activeElement, await lastCard.elementHandle());
                   await page.getByRole('combobox', {{name: 'Scope', exact: true}}).selectOption('{alpha}');
                   const board = page.getByRole('region', {{name: 'Project board', exact: true}});
                   if (await board.getByRole('button').count() !== 1) throw Error('stream filter did not isolate ownership');
                   const context = page.getByRole('region', {{name: 'Related project and stream context', exact: true}});
-                  await context.getByRole('button', {{name: /Fixture project.*doc-1/}}).waitFor();
+                  const contextCard = context.getByRole('button', {{name: /Fixture project.*doc-1/}});
+                  await contextCard.click();
+                  await detail.getByRole('button', {{name: 'Alpha / TASK-1 — Alpha work', exact:true}}).click();
+                  await page.waitForFunction(el => el === document.activeElement, await detail.elementHandle());
+                  await detail.getByRole('button', {{name:'Close record',exact:true}}).click();
+                  await page.waitForFunction(el => el === document.activeElement, await contextCard.elementHandle());
                   await page.getByRole('button', {{name: 'Documentation (1)', exact: true}}).click();
                   const card = page.getByRole('button', {{name: 'Alpha / doc-1: Alpha documentation', exact: true}});
                   await card.focus(); await card.press('Enter');
@@ -108,15 +125,48 @@ class NativeConnectedTests(unittest.TestCase):
                   await frame.locator('textarea').fill('Owner-edited source document');
                   await frame.getByRole('button', {{name: 'Save', exact: true}}).click();
                   await frame.getByRole('button', {{name: 'Edit', exact: true}}).waitFor();
+                  await frame.getByRole('button', {{name:'Edit',exact:true}}).click();
+                  await frame.locator('textarea').fill('Unsaved draft retained during stale coverage');
+                  await page.route('**/api/connected', route => route.fulfill({{status:503,contentType:'application/json',body:JSON.stringify({{error:'Simulated review regression'}})}}));
+                  await page.getByRole('button', {{name:'Refresh',exact:true}}).click();
+                  await page.getByRole('alert').filter({{hasText:'Refresh failed'}}).waitFor();
+                  const iframe = page.locator('iframe[title="Alpha owning editor"]');
+                  if (!await iframe.evaluate(el => Boolean(el.closest('[inert]')))) throw Error('stale editor remained interactive');
+                  if (await frame.locator('textarea').inputValue() !== 'Unsaved draft retained during stale coverage') throw Error('suspension discarded the draft');
+                  await page.unroute('**/api/connected');
+                  await page.getByRole('button', {{name:'Refresh',exact:true}}).click();
+                  await page.getByRole('alert').filter({{hasText:'Refresh failed'}}).waitFor({{state:'hidden'}});
+                  if (!await iframe.evaluate(el => Boolean(el.closest('[inert]')))) throw Error('recovery silently resumed the editor');
+                  await page.getByRole('button', {{name:'Resume owning editor',exact:true}}).click();
+                  await page.getByRole('button', {{name:'Open in owning editor',exact:true}}).waitFor();
+                  if (await iframe.evaluate(el => Boolean(el.closest('[inert]')))) throw Error('explicit resume did not restore the editor');
+                  if (await frame.locator('textarea').inputValue() !== 'Unsaved draft retained during stale coverage') throw Error('resume reloaded the draft');
+                  await frame.getByRole('button', {{name:'Cancel',exact:true}}).click();
                   if (await page.title() !== viewerTitle) throw Error('cross-owner editing changed the workspace viewer identity');
                   if (!page.url().includes('/connected')) throw Error('left the original scope viewer');
                   await page.getByRole('button', {{name: 'Close owning editor', exact: true}}).click();
+                  if (!await page.getByRole('button', {{name:'Open in owning editor',exact:true}}).evaluate(el => el === document.activeElement)) throw Error('editor close lost focus');
+                  await page.getByRole('button', {{name:'Open in owning editor',exact:true}}).click();
+                  await frame.getByRole('button', {{name:'Edit',exact:true}}).waitFor();
+                  await page.route('**/api/connected', route => route.fulfill({{status:503,contentType:'application/json',body:JSON.stringify({{error:'Stale close regression'}})}}));
+                  await page.getByRole('button', {{name:'Refresh',exact:true}}).click();
+                  await page.getByRole('alert').filter({{hasText:'Refresh failed'}}).waitFor();
+                  await page.getByRole('button', {{name:'Close owning editor',exact:true}}).click();
+                  await page.waitForFunction(el => el === document.activeElement, await detail.elementHandle());
+                  await page.unroute('**/api/connected');
+                  await page.getByRole('button', {{name:'Refresh',exact:true}}).click();
+                  await page.getByRole('alert').filter({{hasText:'Refresh failed'}}).waitFor({{state:'hidden'}});
                   await page.getByRole('button', {{name: 'Close record', exact: true}}).click();
+                  await card.click();
+                  await page.getByRole('combobox', {{name:'Scope',exact:true}}).selectOption('{beta}');
+                  await page.getByRole('button', {{name:'Close record',exact:true}}).click();
+                  await page.waitForFunction(el => el === document.activeElement, await page.getByRole('combobox', {{name:'Scope',exact:true}}).elementHandle());
+                  await page.getByRole('combobox', {{name:'Scope',exact:true}}).selectOption('{alpha}');
                   await page.getByRole('textbox', {{name: 'Search connected work', exact: true}}).fill('no-such-record');
                   if (await page.getByRole('region', {{name: 'Project documentation', exact: true}}).getByRole('button').count()) throw Error('search did not filter documents');
                   await page.getByRole('textbox', {{name: 'Search connected work', exact: true}}).fill('');
                   await page.screenshot({{path: '{root}/connected-view.png', fullPage: true}});
-                  return {{projectBoard: true, streamFilter: true, parentContext: true, documents: true, keyboard: true, search: true, embeddedOwnerEdit: true, viewerIdentityRetained: true}};
+                  return {{projectBoard: true, streamFilter: true, parentContext: true, documents: true, keyboard: true, search: true, embeddedOwnerEdit: true, viewerIdentityRetained: true, detailRevealAndReturn: true, staleEditorSuspendedWithDraft: true, explicitResume: true}};
                 }}'''
                 browser('run-code', code)
             # Refresh reads actual owner edits, not copied cards.
@@ -124,6 +174,19 @@ class NativeConnectedTests(unittest.TestCase):
             refreshed = request('/api/connected')
             self.assertTrue(any(r['scope'] == alpha and r['title'] == 'Alpha updated' for r in refreshed['records']))
             if browser_open: self.assertTrue(any(r['scope'] == alpha and 'Owner-edited source document' in r['content'] for r in refreshed['records']))
+            # Use the real serialized CLI configuration, not an in-memory prefixes shape.
+            config_path = stores[alpha] / 'backlog/config.yml'
+            config_path.write_text(config_path.read_text().replace('task_prefix: "task"', 'task_prefix: "CC"'))
+            alpha_env = {**env, 'BACKLOG_CWD': str(stores[alpha])}
+            subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'create', 'Custom prefix work', '--plain'], cwd=stores[alpha], env=alpha_env, check=True, capture_output=True)
+            native_ids = [t['id'] for t in json.loads(subprocess.check_output([os.environ['BACKLOG_TEST_BINARY'], 'task', 'list', '--json'], cwd=stores[alpha], env=alpha_env, text=True))['tasks']]
+            subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'doc', 'update', 'doc-1', '--content', f'# Project goal\nSupports http://127.0.0.1:{ports[1]}/tasks/1/custom-prefix-work'], cwd=stores[project], env={**env, 'BACKLOG_CWD': str(stores[project])}, check=True, capture_output=True)
+            prefixed = request('/api/connected')
+            aggregate_ids = [r['id'] for r in prefixed['records'] if r['scope'] == alpha and r['kind'] == 'task']
+            self.assertEqual(native_ids, ['CC-1']); self.assertEqual(aggregate_ids, native_ids)
+            cc = next(r for r in prefixed['records'] if r['scope'] == alpha and r['id'] == 'CC-1')
+            goal = next(r for r in prefixed['records'] if r['scope'] == project and r['kind'] == 'document')
+            self.assertIn(cc['key'], goal['connections'])
             # Existing owner editor navigation returns its precise URL, no copied issue.
             own = next(r for r in refreshed['records'] if r['scope'] == project and r['kind'] == 'task')
             opened = request('/api/connected/open', {'key': own['key']})
@@ -133,14 +196,38 @@ class NativeConnectedTests(unittest.TestCase):
             self.assertEqual(len(request('/api/connected')['scopes']), 2)
             with self.assertRaises(urllib.error.HTTPError) as error: request('/api/connected/open', {'key': stale['key']})
             self.assertEqual(error.exception.code, 503)
+            # Keep the actual alpha editor open across archive; never write real project data.
+            if browser_open:
+                browser('goto', url + f'/connected?scope={alpha}&tab=documents')
+                browser('run-code', "async page => { await page.getByRole('button',{name:'Alpha / doc-1: Alpha documentation',exact:true}).click(); await page.getByRole('button',{name:'Open in owning editor',exact:true}).click(); await page.frameLocator('iframe').getByRole('button',{name:'Edit',exact:true}).waitFor(); return {ownerEditorOpen:true}; }")
+            streams[0]['archivedAt'] = '2026-01-01'; (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': streams}))
+            records_before = {str(p): p.read_bytes() for p in stores[alpha].rglob('*') if p.is_file()}
+            mutations = [('PUT', '/api/docs/doc-1', {'content':'Must not save after archive'}), ('POST', '/api/tasks', {'title':'Must not create'}), ('PUT', '/api/tasks/CC-1', {'title':'Must not edit'}), ('POST','/api/tasks/CC-1/archive',{}), ('POST','/api/decisions',{'title':'Must not create'}), ('PUT','/api/config',{}), ('DELETE','/api/milestones/m-1',{}), ('POST','/api/unknown-mutation',{})]
+            for method, path, body in mutations:
+                req = urllib.request.Request(f'http://127.0.0.1:{ports[1]}' + path, data=json.dumps(body).encode(), headers={'Content-Type':'application/json'}, method=method)
+                with self.assertRaises(urllib.error.HTTPError) as error: opener.open(req, timeout=20)
+                self.assertEqual(error.exception.code, 409)
+                self.assertIn('Owner is not writable', error.exception.read().decode())
+            self.assertEqual({str(p): p.read_bytes() for p in stores[alpha].rglob('*') if p.is_file()}, records_before)
+            if browser_open:
+                browser('run-code', "async page => { await page.getByRole('button',{name:'Refresh',exact:true}).click(); await page.getByRole('status').filter({hasText:'This record or its owner is no longer available'}).waitFor(); if (!await page.locator('iframe').evaluate(el=>Boolean(el.closest('[inert]')))) throw Error('archived editor still interactive'); await page.getByRole('button',{name:'Close owning editor',exact:true}).click(); await page.waitForFunction(el=>el===document.activeElement, await page.getByRole('region',{name:'Selected record',exact:true}).elementHandle()); return {archivedEditorSuspended:true,removedOwnerCloseFocus:true}; }")
+            # Restore this disposable registry to test unavailable-store mutation rejection.
+            del streams[0]['archivedAt']; (home / 'streams.json').write_text(json.dumps({'version':1,'streams':streams}))
             (stores[alpha] / 'backlog/tasks').rename(stores[alpha] / 'backlog/missing-tasks')
             incomplete = request('/api/connected')
             self.assertTrue(next(s for s in incomplete['scopes'] if s['key'] == alpha)['error'])
+            unavailable_req = urllib.request.Request(f'http://127.0.0.1:{ports[1]}/api/docs/doc-1', data=json.dumps({'content':'Must not write unavailable owner'}).encode(), headers={'Content-Type':'application/json'}, method='PUT')
+            with self.assertRaises(urllib.error.HTTPError) as error: opener.open(unavailable_req, timeout=20)
+            self.assertEqual(error.exception.code, 409)
+            # Parent archival also invalidates every scope's mutation authority.
+            (data / 'projects.json').write_text(json.dumps({'version':1,'projects':[{'id':project,'name':'Fixture project','mainDirectory':str(root),'archivedAt':'2026-01-01'}]}))
+            with self.assertRaises(urllib.error.HTTPError) as error: opener.open(unavailable_req, timeout=20)
+            self.assertEqual(error.exception.code, 409)
             (home / 'streams.json').write_text('{')
             with self.assertRaises(urllib.error.HTTPError): request('/api/connected')
             if browser_open:
                 browser('run-code', "async page => { await page.getByRole('button', {name: 'Refresh', exact: true}).click(); await page.getByRole('alert').filter({hasText: 'Refresh failed'}).waitFor(); return {failedSnapshotVisible: true}; }")
-            (root / 'result.json').write_text(json.dumps({'http': True, 'duplicateIds': True, 'originGuards': True, 'ownerEditRefresh': True, 'guardedOwnerOpen': True, 'archiveNavigationRejected': True, 'partialCoverage': True, 'corruptRegistryRejected': True, 'headlessUi': browser_open}))
+            (root / 'result.json').write_text(json.dumps({'http': True, 'duplicateIds': True, 'originGuards': True, 'ownerEditRefresh': True, 'guardedOwnerOpen': True, 'archiveNavigationRejected': True, 'partialCoverage': True, 'corruptRegistryRejected': True, 'nativeMutationsLifecycleGuarded': True, 'customPrefixMatchesCli': True, 'headlessUi': browser_open}))
         finally:
             if browser_open: browser('close')
             alpha_server.terminate(); server.terminate()

@@ -24,15 +24,19 @@ export function buildSnapshot(manifest: Manifest): Snapshot {
     if (raw.error) continue;
     const owned: RecordItem[] = [];
     try {
-      const config = parseYaml(raw.config ?? '') as { statuses?: unknown; prefixes?: { task?: string } };
+      // YAML uses task_prefix; prefixes.task is the upstream *parsed* object shape,
+      // not what its serializer writes to disk. Keep the raw/native boundary explicit.
+      const config = parseYaml(raw.config ?? '') as { statuses?: unknown; task_prefix?: unknown };
       if (!config || !Array.isArray(config.statuses) || !config.statuses.length || !config.statuses.every(s => typeof s === 'string')) throw Error('Invalid status configuration');
       scope.statuses = config.statuses;
-      taskPrefixes.set(raw.key, config.prefixes?.task ?? 'task');
+      const taskPrefix = config.task_prefix ?? 'task';
+      if (typeof taskPrefix !== 'string' || !taskPrefix) throw Error('Invalid task_prefix configuration');
+      taskPrefixes.set(raw.key, taskPrefix);
       const seen = new Set<string>();
       for (const kind of ['task', 'document', 'decision'] as Kind[]) {
         for (const file of raw.records?.[kind] ?? []) {
           // Follow upstream filename conventions; README/other notes are not records.
-          const prefix = kind === 'task' ? config.prefixes?.task ?? 'task' : kind === 'document' ? 'doc' : 'decision';
+          const prefix = kind === 'task' ? taskPrefix : kind === 'document' ? 'doc' : 'decision';
           if (!file.path.split('/').at(-1)?.toLowerCase().startsWith(prefix.toLowerCase() + '-')) continue;
           const item = kind === 'task' ? parseTask(file.content) : kind === 'document' ? parseDocument(file.content) : parseDecision(file.content);
           if (!item.id || !item.title || (kind === 'task' ? !isValidTaskId(item.id) : !(kind === 'document' ? documentIdKey(item.id) : decisionIdKey(item.id)))) throw Error('Malformed record identity');

@@ -126,6 +126,26 @@ class ConnectedTests(unittest.TestCase):
         path.unlink(); path.symlink_to(self.root / 'missing')
         with self.assertRaises(OSError): self.snapshot()
 
+    def test_mutation_validation_rechecks_active_owner_without_initialization(self):
+        before = {str(p): p.read_bytes() for p in self.data.rglob('*') if p.is_file()}
+        with mock.patch.object(bridge, 'ensure_store', side_effect=AssertionError('No initialization')):
+            self.assertEqual(connected.validate_owner(bridge, self.config, self.source), {'writable': True})
+        self.assertEqual({str(p): p.read_bytes() for p in self.data.rglob('*') if p.is_file()}, before)
+        self.streams[0]['archivedAt'] = '2026-01-01'; self.write_streams()
+        with self.assertRaises(RuntimeError): connected.validate_owner(bridge, self.config, self.source)
+        del self.streams[0]['archivedAt']; self.write_streams()
+        self.config['projects'] = []
+        with self.assertRaisesRegex(RuntimeError, 'not active or opted in'):
+            connected.validate_owner(bridge, self.config, self.source)
+
+    def test_mutation_validation_refuses_missing_store_and_archived_parent(self):
+        (self.store(self.stream_id) / 'config.yml').unlink()
+        with self.assertRaises(OSError): connected.validate_owner(bridge, self.config, self.source)
+        self.project['archivedAt'] = '2026-01-01'
+        (self.data / 'projects.json').write_text(json.dumps({'version': 1, 'projects': [self.project]}))
+        with self.assertRaisesRegex(RuntimeError, 'missing or archived'):
+            connected.validate_owner(bridge, self.config, self.source)
+
     def test_owner_open_is_explicit_guarded_and_does_not_launch_a_window(self):
         with mock.patch.object(bridge, 'project_name', return_value='Fixture'), mock.patch.object(bridge, 'api_project_name', return_value='Fixture'), mock.patch.object(connected.subprocess, 'run') as run:
             result = connected.open_owner(bridge, self.config, self.source, self.other_id)

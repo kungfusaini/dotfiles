@@ -13,6 +13,17 @@ async function bridge(command: string, extra: string[] = []): Promise<any> {
     return JSON.parse(stdout);
   } finally { clearTimeout(timer); }
 }
+// Apply to native owner API writes too, not merely opening an aggregate card.
+// A live server/iframe is not proof that its project/stream is still writable.
+export async function validateOwnerMutation(req: Request): Promise<Response | undefined> {
+  if (!connectedEnabled() || ['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return undefined;
+  try {
+    await bridge('connected-validate');
+    return undefined;
+  } catch (error) {
+    return new Response(JSON.stringify({error: `Owner is not writable: ${error instanceof Error ? error.message : 'scope validation failed'}`}), {status: 409, headers});
+  }
+}
 let pending: Promise<Snapshot> | undefined;
 export async function connectedSnapshot(): Promise<Snapshot> {
   // Coalesce simultaneous polls; discard results after delivery, never persist another ledger.

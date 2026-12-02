@@ -80,6 +80,21 @@ describe('qualified read model using upstream parsers', () => {
     expect(snapshot.records).toHaveLength(0);
     expect(snapshot.scopes[1]!.error).toBe('Duplicate record identity');
   });
+  test('serialized native task_prefix controls files and unprefixed route aliases', () => {
+    const raw = fixture();
+    raw.scopes[1]!.config = 'statuses: [To Do, Done]\ntask_prefix: "CC" # native serialized key\n';
+    raw.scopes[1]!.records!.task.push(task('CC-1', 'Custom work'), task('CC-1.1', 'Custom child', 'parent_task_id: CC-1\ndependencies: [CC-1]'), task('TASK-1', 'Old prefix'));
+    raw.scopes[0]!.records!.document.push(doc('Supports http://127.0.0.1:17002/tasks/1/custom-work'));
+    const snapshot = buildSnapshot(raw);
+    expect(snapshot.records.filter(r => r.kind === 'task').map(r => r.id)).toEqual(['CC-1', 'CC-1.1']);
+    expect(snapshot.records.find(r => r.kind === 'document')!.connections).toContain(identity(project, stream, 'task', 'CC-1'));
+    expect(snapshot.records.find(r => r.id === 'CC-1')!.children).toBe(1);
+    expect(snapshot.scopes[1]!.error).toBeUndefined();
+  });
+  test('invalid serialized task_prefix fails scope coverage rather than silently using TASK', () => {
+    const raw = fixture(); raw.scopes[1]!.config = 'statuses: [To Do]\ntask_prefix: [CC]\n';
+    expect(buildSnapshot(raw).scopes[1]!.error).toBe('Invalid task_prefix configuration');
+  });
   test('original status vocabularies are not silently mapped', () => {
     const raw = fixture();
     raw.scopes[1]!.config = 'statuses: [Queued, Shipped]';

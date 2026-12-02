@@ -272,7 +272,7 @@ def main():
     os.umask(0o077)
     config = settings()
     args = sys.argv[1:]
-    if args and args[0] in ("connected-snapshot", "connected-open"):
+    if args and args[0] in ("connected-snapshot", "connected-open", "connected-validate"):
         parser = argparse.ArgumentParser()
         parser.add_argument("--scope", required=True)
         parser.add_argument("--target")
@@ -280,9 +280,14 @@ def main():
         scope = select_scope(config, key=options.scope)
         if not scope:
             raise RuntimeError("Backlog is not enabled for this scope")
-        from connected_records import manifest, open_owner
-        value = (manifest(sys.modules[__name__], config, scope) if args[0] == "connected-snapshot"
-                 else open_owner(sys.modules[__name__], config, scope, options.target))
+        from connected_records import manifest, open_owner, validate_owner
+        bridge = sys.modules[__name__]
+        if args[0] == "connected-snapshot":
+            value = manifest(bridge, config, scope)
+        elif args[0] == "connected-validate":
+            value = validate_owner(bridge, config, scope)
+        else:
+            value = open_owner(bridge, config, scope, options.target)
         print(json.dumps(value))
         return
     if args[:1] == ["prepare-stream"]:

@@ -20,13 +20,16 @@ for name in ['model.ts', 'view.ts', 'server.ts', 'model.test.ts']:
     shutil.copyfile(source / name, root / 'src/connected' / name)
 shutil.copyfile(source / 'ConnectedWork.tsx', root / 'src/web/components/ConnectedWork.tsx')
 replace('src/server/index.ts', [
-    ('import indexHtml from "../web/index.html";', 'import indexHtml from "../web/index.html";\nimport {connectedRequest} from "../connected/server";'),
+    ('import indexHtml from "../web/index.html";', 'import indexHtml from "../web/index.html";\nimport {connectedRequest, validateOwnerMutation} from "../connected/server";'),
     ('"/tasks": spaIndexHtml,', '"/tasks": spaIndexHtml,\n\t\t\t\t\t"/connected": spaIndexHtml,'),
     ('// API Routes using Bun\'s native route syntax', '''// Connected routes retain the upstream host/origin guard below.
                     "/api/connected": {GET: connectedRequest},
                     "/api/connected/capabilities": {GET: connectedRequest},
                     "/api/connected/open": {POST: connectedRequest},
                     // API Routes using Bun's native route syntax'''),
+    ('const rejected = rejectUntrustedBrowserRequest(req);', 'const rejected = rejectUntrustedBrowserRequest(req) ?? await validateOwnerMutation(req);'),
+    ('route[method] = (req) => rejectUntrustedBrowserRequest(req) ?? handler(req);',
+     'route[method] = async (req) => rejectUntrustedBrowserRequest(req) ?? await validateOwnerMutation(req) ?? handler(req);'),
 ])
 replace('src/web/App.tsx', [
     ("import Layout from './components/Layout';", "import Layout from './components/Layout';\nimport ConnectedWork from './components/ConnectedWork';"),
