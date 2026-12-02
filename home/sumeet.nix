@@ -132,6 +132,9 @@ in
     enable = true;
     backlog = {
       enable = true;
+      # New projects get PM records at creation; existing projects retain their policy.
+      newProjects = true;
+      defaultPorts = [ 16600 19999 ];
       # Whole Command Center, including future streams. Other projects are unchanged.
       projects = [{
         projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";

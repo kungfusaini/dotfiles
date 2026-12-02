@@ -1,9 +1,9 @@
-{ lib, stdenvNoCC, makeWrapper, python3, systemd, backlog, scopes, projects ? [ ] }:
+{ lib, stdenvNoCC, makeWrapper, python3, systemd, backlog, scopes, projects ? [ ], newProjects ? false, defaultPorts ? [ 16600 19999 ] }:
 
 let
   settings = builtins.toJSON {
     binary = "${backlog}/bin/backlog";
-    inherit scopes projects;
+    inherit scopes projects newProjects defaultPorts;
   };
 in stdenvNoCC.mkDerivation {
   pname = "project-backlog";

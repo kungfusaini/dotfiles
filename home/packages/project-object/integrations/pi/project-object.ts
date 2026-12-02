@@ -106,6 +106,7 @@ type ProjectRecord = {
   name: string;
   mainDirectory: string;
   archivedAt?: string | null;
+  workingRecords?: "backlog";
 };
 
 type StreamWorktree = {
@@ -286,13 +287,14 @@ function validateRegistry(parsed: unknown): ProjectRecord[] {
     if (typeof record.name !== "string" || record.name !== record.name.trim() || !record.name || /[\r\n\t]/.test(record.name)) throw new Error(`project ${record.id} has an invalid name`);
     if (typeof record.mainDirectory !== "string" || !isAbsolute(record.mainDirectory) || resolve(record.mainDirectory) !== record.mainDirectory) throw new Error(`project ${record.id} has an invalid mainDirectory`);
     if (record.archivedAt !== undefined && record.archivedAt !== null && typeof record.archivedAt !== "string") throw new Error(`project ${record.id} has an invalid archivedAt`);
+    if (record.workingRecords !== undefined && record.workingRecords !== "backlog") throw new Error(`project ${record.id} has an invalid workingRecords policy`);
     if (record.projectHome !== undefined && record.projectHome !== canonicalProjectHome(record.id)) throw new Error(`project ${record.id} has an unsafe projectHome`);
     const normalizedName = record.name.trim().normalize("NFKC").toLowerCase();
     if (ids.has(record.id)) throw new Error(`duplicate project ID: ${record.id}`);
     if (names.has(normalizedName)) throw new Error(`duplicate normalized project name: ${record.name}`);
     ids.add(record.id);
     names.add(normalizedName);
-    return { id: record.id, name: record.name, mainDirectory: record.mainDirectory, archivedAt: record.archivedAt as string | null | undefined };
+    return { id: record.id, name: record.name, mainDirectory: record.mainDirectory, archivedAt: record.archivedAt as string | null | undefined, ...(record.workingRecords === "backlog" ? { workingRecords: "backlog" as const } : {}) };
   });
 }
 
@@ -931,6 +933,9 @@ export function backlogCatchupState(project: ProjectContext, stream?: StreamCont
     return "enabled";
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { status?: number };
+    // Registry-owned PM is durable even when the helper/config is temporarily
+    // unavailable. Never invent a parallel TODO list for a newly provisioned project.
+    if (project.workingRecords === "backlog") return "unavailable";
     return failure.code === "ENOENT" || failure.status === 1 ? "legacy" : "unavailable";
   }
 }

@@ -15,7 +15,7 @@ let
   });
   backlogLauncher = pkgs.callPackage ../../project-backlog {
     backlog = connectedBacklog;
-    inherit (cfg.backlog) scopes projects;
+    inherit (cfg.backlog) scopes projects newProjects defaultPorts;
   };
   backlogServices = lib.listToAttrs (lib.concatMap (scope:
     let
@@ -47,7 +47,8 @@ let
         };
       }
     ]) cfg.backlog.scopes);
-  backlogTemplates = lib.optionalAttrs (cfg.backlog.projects != [ ]) {
+  # Registry-marked projects can exist even after disabling the creation default.
+  backlogTemplates = {
     "project-backlog@" = {
       Unit = { Description = "Private scope Backlog.md server %i"; PartOf = [ "graphical-session.target" ]; };
       Service = {
@@ -82,6 +83,12 @@ in
     backlog = {
       enable = lib.mkEnableOption "private scope-local Backlog.md records";
       package = lib.mkOption { type = lib.types.package; description = "Pinned Backlog.md package."; };
+      newProjects = lib.mkEnableOption "initialize PM records for newly created projects and inherit them in their streams (existing projects unchanged)";
+      defaultPorts = lib.mkOption {
+        default = [ 16600 19999 ];
+        type = lib.types.addCheck (lib.types.listOf lib.types.port) (v: builtins.length v == 2 && builtins.elemAt v 0 <= builtins.elemAt v 1);
+        description = "Shared stable loopback port pool for registry-marked projects; allocated lazily on explicit viewer use, never during creation.";
+      };
       projects = lib.mkOption {
         default = [ ];
         description = "Opt in a parent and all its current/future streams, with separate stores and a reserved loopback port range.";
@@ -123,6 +130,11 @@ in
     home.packages = [ package ] ++ lib.optionals cfg.backlog.enable [ backlogLauncher connectedBacklog ];
     systemd.user.services = lib.mkIf cfg.backlog.enable (backlogServices // backlogTemplates);
     assertions = lib.optionals cfg.backlog.enable [
+      {
+        assertion = lib.all (p: builtins.elemAt p.ports 1 < builtins.elemAt cfg.backlog.defaultPorts 0 || builtins.elemAt p.ports 0 > builtins.elemAt cfg.backlog.defaultPorts 1) cfg.backlog.projects
+          && lib.all (s: s.port < builtins.elemAt cfg.backlog.defaultPorts 0 || s.port > builtins.elemAt cfg.backlog.defaultPorts 1) cfg.backlog.scopes;
+        message = "The shared default Backlog port pool must not overlap explicit scopes or project ranges.";
+      }
       {
         assertion = builtins.length cfg.backlog.projects == builtins.length (lib.unique (map (p: p.projectId) cfg.backlog.projects));
         message = "Backlog project policies must be unique.";

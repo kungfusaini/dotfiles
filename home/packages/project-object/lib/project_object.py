@@ -267,6 +267,8 @@ def validate_registry(value: object, data_root: Path) -> tuple[dict, bool]:
             if field in project and not isinstance(project[field], str):
                 raise RegistryError(f"Project {project_id} has invalid {field}")
 
+        if "workingRecords" in project and project["workingRecords"] != "backlog":
+            raise RegistryError(f"Project {project_id} has invalid workingRecords policy")
         canonical_home = project_home(data_root, project_id)
         legacy_home = project.get("projectHome")
         if legacy_home is not None:

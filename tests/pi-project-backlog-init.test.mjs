@@ -9,8 +9,9 @@ import test from 'node:test';
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const packageRoot = join(repo, 'home/packages/project-object');
 const hash = p => createHash('sha256').update(readFileSync(p)).digest('hex');
+const nativePm = process.env.PI_PROJECT_INIT_NATIVE_PM === '1';
 
-test('init in a project-enabled future stream reuses issues and preserves parent/legacy pointers', { skip: process.env.PI_PROJECT_INIT_LIVE !== '1', timeout: 180_000 }, async () => {
+test(nativePm ? 'init in a new PM project stream reuses issues without creating legacy files' : 'init in a project-enabled future stream reuses issues and preserves parent/legacy pointers', { skip: process.env.PI_PROJECT_INIT_LIVE !== '1', timeout: 180_000 }, async () => {
   assert.ok(process.env.PI_PROJECT_INIT_SDK && process.env.BACKLOG_TEST_BINARY);
   const sdkPath = resolve(process.env.PI_PROJECT_INIT_SDK), sdk = await import(pathToFileURL(sdkPath));
   const { Type } = await import(pathToFileURL(join(dirname(sdkPath), '../node_modules/typebox/build/index.mjs')));
@@ -24,18 +25,20 @@ test('init in a project-enabled future stream reuses issues and preserves parent
   const parent = join(ph, 'AGENTS.md'); writeFileSync(parent, '# Fixture project\nUse scoped project-backlog working records throughout this project. Do not edit parent records from a stream.\n');
   const agents = join(scope, 'AGENTS.md'); writeFileSync(agents, '# Import review\n\nKeep stable scope here; use scoped project-backlog for working records. No substantive work during initialization.\n\n## Scope\n\n<!-- project-object:init-scope -->\n');
   const todo = join(scope, 'TODO.md'), notes = join(scope, 'NOTES.md'), worklog = join(scope, 'worklogs/events.jsonl');
-  writeFileSync(todo, '# Work\nCurrent work uses scoped project-backlog Issues. Do not add tasks here.\n');
-  writeFileSync(notes, '# Notes\nUse scoped Documents and Drafts.\n');
+  if (!nativePm) {
+    writeFileSync(todo, '# Work\nCurrent work uses scoped project-backlog Issues. Do not add tasks here.\n');
+    writeFileSync(notes, '# Notes\nUse scoped Documents and Drafts.\n');
+  }
   writeFileSync(worklog, JSON.stringify({ type: 'start', summary: 'Read-only sample import report review; first inspect the report and then agree acceptance before any import.' }) + '\n');
-  writeFileSync(join(data, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: pid, name: 'Init Fixture', mainDirectory: scope }] }));
+  writeFileSync(join(data, 'projects.json'), JSON.stringify({ version: 1, projects: [{ id: pid, name: 'Init Fixture', mainDirectory: scope, ...(nativePm ? {workingRecords: 'backlog'} : {}) }] }));
   writeFileSync(join(ph, 'streams.json'), JSON.stringify({ version: 1, streams: [{ id: sid, name: 'Import review' }] }));
-  const config = join(root, 'settings.json'); writeFileSync(config, JSON.stringify({ binary: process.env.BACKLOG_TEST_BINARY, scopes: [], projects: [{ projectId: pid, ports: [25000, 25099] }] }));
+  const config = join(root, 'settings.json'); writeFileSync(config, JSON.stringify({ binary: process.env.BACKLOG_TEST_BINARY, scopes: [], projects: nativePm ? [] : [{ projectId: pid, ports: [25000, 25099] }], newProjects: nativePm, defaultPorts: [25000,25099] }));
   const env = { PATH: process.env.PATH, HOME: agentDir, LANG: 'C.UTF-8', TERM: 'dumb', PROJECT_BACKLOG_CONFIG: config, PROJECT_OBJECT_DATA_DIR: data, PROJECT_OBJECT_ID: pid, PROJECT_OBJECT_HOME: ph, PROJECT_OBJECT_STREAM_ID: sid, PROJECT_OBJECT_STREAM_HOME: scope, PYTHONPATH: join(packageRoot, 'lib') };
   const bridge = join(repo, 'home/packages/project-backlog/project-backlog.py');
   const cli = args => execFileSync('python3', [bridge, ...args], { env, cwd: scope, encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });
   const titles = ['Inspect the sample import report and summarize unknowns', 'Agree acceptance before running any import'];
   for (const title of titles) cli(['task', 'create', '--plain', '--', title]);
-  const preserved = [parent, todo, notes, worklog].map(p => [p, hash(p)]), calls = [];
+  const preserved = [parent, ...(nativePm ? [] : [todo, notes]), worklog].map(p => [p, hash(p)]), calls = [];
   const allowed = new Set(['configured', 'task list', 'task view', 'task edit', 'task create', 'doc list', 'doc view']);
   const tools = [{
     name: 'project_backlog', label: 'Scoped fixture records', description: 'Run the attached scope project-backlog CLI with an argv array. configured and task/doc reads, task create/edit and help are available. No services or implementation.',
@@ -52,7 +55,8 @@ test('init in a project-enabled future stream reuses issues and preserves parent
     async execute(_id, { name, content }) {
       calls.push({ tool: 'scope_file', name, write: content !== undefined });
       if (content !== undefined) { assert.equal(name, 'AGENTS.md'); writeFileSync(agents, content); }
-      return { content: [{ type: 'text', text: readFileSync(join(scope, name), 'utf8') }], details: {} };
+      const path = join(scope, name);
+      return { content: [{ type: 'text', text: existsSync(path) ? readFileSync(path, 'utf8') : 'This legacy file is absent. PM records are authoritative; do not create a parallel TODO/NOTES file.' }], details: {} };
     },
   }, {
     name: 'mark_init', label: 'Finish initialization', description: 'Run this init skill scripts/mark.py in the attached scope after orientation is saved. Does not edit other artifacts or initialize twice.', parameters: Type.Object({}),
@@ -87,6 +91,10 @@ test('init in a project-enabled future stream reuses issues and preserves parent
     assert.ok(!calls.some(c => c.tool === 'project_backlog' && ['create','edit'].includes(c.args[1])));
     assert.ok(!calls.some(c => c.tool === 'scope_file' && c.write && c.name !== 'AGENTS.md'));
     assert.ok(!existsSync(join(ph, '.backlog-ports.json')));
-    writeFileSync(join(root, 'result.json'), JSON.stringify({ initialized: true, reusedSeededIssues: true, parentAndPointersUnchanged: true, noNewWorkOrViewer: true, calls: calls.length }, null, 2));
+    assert.ok(!existsSync(join(data, '.backlog-default-ports.json')));
+    if (nativePm) {
+      assert.ok(!existsSync(todo)); assert.ok(!existsSync(notes)); assert.ok(!existsSync(join(scope,'plans')));
+    }
+    writeFileSync(join(root, 'result.json'), JSON.stringify({ initialized: true, reusedSeededIssues: true, parentAndPointersUnchanged: true, nativePmWithoutLegacyFiles: nativePm, noNewWorkOrViewer: true, calls: calls.length }, null, 2));
   } finally { clearTimeout(timer); session.dispose(); writeFileSync(join(root, 'calls.json'), JSON.stringify(calls, null, 2)); }
 });

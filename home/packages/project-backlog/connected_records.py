@@ -116,20 +116,23 @@ def store_snapshot(bridge, scope):
 
 
 def known_ports(bridge, config, project):
-    home = bridge.project_home(bridge.data_root(), project['id'])
-    fd = home_directory(bridge, home)
+    policies = [p for p in config.get('projects', []) if p['projectId'] == project['id']]
+    shared = project.get('workingRecords') == 'backlog' and not policies
+    scope = {'projectId': project['id'], 'portPool': 'default' if shared else 'project'}
+    home, path, _ = bridge.port_map_paths(scope)
+    fd = directory(home) if shared else home_directory(bridge, home)
+    allowed = config['defaultPorts'] if shared else policies[0]['ports'] if policies else None
     try:
         try:
-            value = json.loads(read_file(fd, '.backlog-ports.json', [1024 * 1024, 1]))
+            value = json.loads(read_file(fd, path.name, [1024 * 1024, 1]))
         except FileNotFoundError:
             value = {'version': 1, 'ports': {}}
         if not isinstance(value, dict) or value.get('version') != 1 or not isinstance(value.get('ports'), dict):
             raise RuntimeError('Invalid existing port map')
         ports = value['ports']
-        policies = [p for p in config.get('projects', []) if p['projectId'] == project['id']]
         for key, port in ports.items():
             bridge.canonical_uuid(key)
-            if type(port) is not int or not policies or not policies[0]['ports'][0] <= port <= policies[0]['ports'][1]:
+            if type(port) is not int or not allowed or not allowed[0] <= port <= allowed[1]:
                 raise RuntimeError('Invalid existing port reservation')
         if len(set(ports.values())) != len(ports):
             raise RuntimeError('Duplicate port reservation')

@@ -82,6 +82,40 @@ class ScopeTests(unittest.TestCase):
         self.config["scopes"] = [self.scope]
         self.assertEqual(bridge.select_scope(self.config), self.scope, "Explicit legacy scope retains its port and unit")
 
+    def test_registry_pm_policy_is_inherited_without_migrating_other_projects(self):
+        self.config.update(scopes=[], projects=[], newProjects=False, defaultPorts=[16600, 16610])
+        self.assertIsNone(bridge.select_scope(self.config), 'Unmarked existing projects remain opted out')
+        self.project['workingRecords'] = 'backlog'; self.write_registry()
+        parent = bridge.select_scope(self.config, self.project_id)
+        child = bridge.select_scope(self.config)
+        self.assertEqual(parent['portPool'], 'default')
+        self.assertEqual(child['streamId'], self.stream_id)
+        self.assertEqual(bridge.select_scope(self.config, key=self.stream_id), child)
+        self.assertEqual(bridge.unit(child), f'project-backlog@{self.stream_id}.service')
+        self.assertFalse((self.data / '.backlog-default-ports.json').exists())
+        self.assertFalse((self.stream_home / 'issues').exists())
+        self.assertIsNone(bridge.select_scope(self.config, str(uuid.uuid4())), 'Unknown projects are not auto-enabled by the creation default')
+
+    def test_shared_default_ports_are_lazy_stable_and_unique_across_projects(self):
+        self.config.update(scopes=[], projects=[], defaultPorts=[16600, 16610])
+        self.project['workingRecords'] = 'backlog'; self.write_registry()
+        other_id = str(uuid.uuid4())
+        other = {'id': other_id, 'name': 'Beta', 'mainDirectory': str(self.root), 'workingRecords':'backlog'}
+        (self.data / 'projects' / other_id).mkdir()
+        (self.data / 'projects.json').write_text(json.dumps({'version':1,'projects':[self.project, other]}))
+        scopes = [bridge.select_scope(self.config, self.project_id), bridge.select_scope(self.config), bridge.select_scope(self.config, other_id)]
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            allocated = list(pool.map(lambda s: bridge.with_port(self.config,s), scopes * 3))
+        self.assertEqual(len({s['port'] for s in allocated}),3)
+        for scope in scopes:
+            self.assertEqual(len({s['port'] for s in allocated if bridge.scope_key(s) == bridge.scope_key(scope)}),1)
+        self.assertEqual((self.data / '.backlog-default-ports.json').stat().st_mode & 0o777, 0o600)
+        self.assertFalse((self.home / '.backlog-ports.json').exists())
+        self.assertFalse((self.stream_home / 'issues').exists())
+        self.config['scopes'] = [self.scope | {'port':16600}]
+        with self.assertRaisesRegex(RuntimeError, 'overlaps'):
+            bridge.with_port(self.config, scopes[0])
+
     def test_service_instance_keys_reject_cross_project_and_root_stream_collisions(self):
         self.project_policy()
         other_id = str(uuid.uuid4()); other = {"id": other_id, "name": "Beta", "mainDirectory": str(self.root)}

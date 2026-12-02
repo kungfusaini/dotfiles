@@ -25,7 +25,17 @@ def data_root():
 
 
 def settings():
-    return json.loads(Path(os.environ["PROJECT_BACKLOG_CONFIG"]).read_text())
+    config = json.loads(Path(os.environ["PROJECT_BACKLOG_CONFIG"]).read_text())
+    if (not isinstance(config, dict) or not isinstance(config.get("binary"), str)
+            or not isinstance(config.get("scopes"), list) or not isinstance(config.get("projects", []), list)
+            or type(config.get("newProjects", False)) is not bool):
+        raise ValueError("Malformed Backlog policy configuration")
+    if config.get("newProjects"):
+        ports = config.get("defaultPorts")
+        if (not isinstance(ports, list) or len(ports) != 2 or any(type(p) is not int for p in ports)
+                or not 1 <= ports[0] <= ports[1] <= 65535):
+            raise ValueError("Malformed default Backlog port pool")
+    return config
 
 
 def scope_key(scope):
@@ -37,16 +47,15 @@ def select_scope(config, project_id=None, stream_id=None, key=None):
         canonical_uuid(key)
         matches = [s for s in config["scopes"] if scope_key(s) == key]
         candidates = {(s["projectId"], s.get("streamId")) for s in matches}
-        if config.get("projects"):
-            registry, _ = read_registry(data_root() / "projects.json", data_root())
-            for policy in config["projects"]:
-                project = find_project(registry, project_id=policy["projectId"])
-                if not project:
-                    continue
-                if project["id"] == key:
-                    candidates.add((project["id"], None))
-                if find_stream(read_stream_registry_view(data_root(), project), stream_id=key):
-                    candidates.add((project["id"], key))
+        # Registry-marked new projects inherit PM without a per-UUID deployment.
+        registry, _ = read_registry(data_root() / "projects.json", data_root())
+        for project in registry["projects"]:
+            if project.get("archivedAt") or not select_scope(config, project["id"]):
+                continue
+            if project["id"] == key:
+                candidates.add((project["id"], None))
+            if find_stream(read_stream_registry_view(data_root(), project), stream_id=key):
+                candidates.add((project["id"], key))
         if len(candidates) > 1:
             raise RuntimeError("Ambiguous Backlog instance")
         if candidates:
@@ -64,6 +73,15 @@ def select_scope(config, project_id=None, stream_id=None, key=None):
             if stream_id:
                 canonical_uuid(stream_id, kind="Stream")
             return {"projectId": project_id, "streamId": stream_id, "ports": policies[0]["ports"]}
+        if not matches and project_id:
+            registry, _ = read_registry(data_root() / "projects.json", data_root())
+            project = find_project(registry, project_id=project_id)
+            if project and project.get("workingRecords") == "backlog":
+                canonical_uuid(project_id)
+                if stream_id:
+                    canonical_uuid(stream_id, kind="Stream")
+                return {"projectId": project_id, "streamId": stream_id,
+                        "ports": config["defaultPorts"], "portPool": "default"}
     if len(matches) > 1:
         raise RuntimeError("Ambiguous Backlog scope configuration")
     return matches[0] if matches else None
@@ -75,14 +93,26 @@ def unit(scope, viewer=False):
     return f"{prefix}{separator}{scope_key(scope)}.service"
 
 
+def port_map_paths(scope):
+    if scope.get("portPool") == "default":
+        home = data_root()
+        return home, home / ".backlog-default-ports.json", home / ".backlog-default-ports.lock"
+    home = project_home(data_root(), scope["projectId"])
+    return home, home / ".backlog-ports.json", home / ".backlog-ports.lock"
+
+
 def with_port(config, scope):
     """Reserve a stable instance port only on explicit viewer/server use, never a probe."""
     if "port" in scope:
         return scope
     resolve(scope)
-    home = project_home(data_root(), scope["projectId"])
-    path = home / ".backlog-ports.json"
-    descriptor = os.open(home / ".backlog-ports.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    home, path, lock_path = port_map_paths(scope)
+    low, high = scope["ports"]
+    if scope.get("portPool") == "default" and (
+            any(low <= s["port"] <= high for s in config["scopes"]) or
+            any(not (high < p["ports"][0] or low > p["ports"][1]) for p in config.get("projects", []))):
+        raise RuntimeError("Default Backlog port pool overlaps configured scopes/projects")
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(descriptor, "w") as lock:
         metadata = os.fstat(lock.fileno())
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1:
@@ -167,6 +197,27 @@ def initialize_store(config, home, name):
                             "--integration-mode", "none", "--auto-open-browser", "false"],
                            cwd=store, env=environment(store), stdout=sys.stderr, check=True, timeout=30)
     return store, name
+
+
+def prepare_project(config, args):
+    """Creation-only initialization of a still-unpublished new project."""
+    parser = argparse.ArgumentParser()
+    for option in ("project-id", "name", "staging"):
+        parser.add_argument("--" + option, required=True)
+    options = parser.parse_args(args)
+    if not config.get("newProjects", False):
+        raise RuntimeError("Automatic PM setup for new projects is disabled")
+    project_id = canonical_uuid(options.project_id)
+    registry, _ = read_registry(data_root() / "projects.json", data_root())
+    if any(project["id"] == project_id for project in registry["projects"]):
+        raise RuntimeError("Initializer cannot target a registered project")
+    staging = Path(options.staging)
+    if staging.parent != data_root() / "projects" or not re.fullmatch(rf"\.{project_id}\.creating-[0-9]+-[0-9]+", staging.name):
+        raise RuntimeError("Initializer requires the canonical unpublished project staging path")
+    for directory in (data_root(), staging.parent, staging):
+        if directory.is_symlink() or not directory.is_dir() or directory.stat().st_uid != os.getuid():
+            raise RuntimeError("Unsafe project staging directory")
+    initialize_store(config, staging, validate_project_name(options.name))
 
 
 def prepare_stream(config, args):
@@ -290,6 +341,12 @@ def main():
             value = open_owner(bridge, config, scope, options.target)
         print(json.dumps(value))
         return
+    if args == ["new-projects"]:
+        # Policy-only creation probe: no UUID/store/port allocation.
+        raise SystemExit(0 if config.get("newProjects", False) else 1)
+    if args[:1] == ["prepare-project"]:
+        prepare_project(config, args[1:])
+        return
     if args[:1] == ["prepare-stream"]:
         prepare_stream(config, args[1:])
         return
@@ -355,4 +412,4 @@ if __name__ == "__main__":
         main()
     except (OSError, ValueError, KeyError, RuntimeError, RegistryError, subprocess.SubprocessError) as error:
         print(f"project-backlog: {error}", file=sys.stderr)
-        raise SystemExit(2 if sys.argv[1:2] in (["enabled"], ["configured"]) else 1) from error
+        raise SystemExit(2 if sys.argv[1:2] in (["enabled"], ["configured"], ["new-projects"]) else 1) from error

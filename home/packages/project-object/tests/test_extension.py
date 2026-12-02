@@ -474,6 +474,24 @@ console.log(JSON.stringify({ existedBefore, existsAfter: fs.existsSync(snapshot)
                 self.assertNotIn("draft list", prompt)
         self.assertEqual(json.loads(calls.read_text()), ["enabled", "--project-id", self.project_id])
 
+    def test_new_pm_project_never_falls_back_to_todo_when_helper_is_missing_or_opted_out(self):
+        self.registry['projects'][0]['workingRecords'] = 'backlog'; self.write_registry()
+        helper, _ = self.backlog_probe(1)
+        for executable in (helper, self.root/'missing-helper'):
+            result = self.node(CATCHUP_EXPRESSION, {'PROJECT_OBJECT_ID':self.project_id, 'PROJECT_OBJECT_BACKLOG_CLI':str(executable)})
+            self.assertEqual(result.returncode,0,result.stderr)
+            prompt=json.loads(result.stdout)
+            self.assertIn('availability could not be verified',prompt)
+            self.assertNotIn('then TODO.md as the current task list',prompt)
+            self.assertIn('Do not call project-backlog record commands',prompt)
+        result=self.node('console.log(JSON.stringify(m.resolveProject()))',{'PROJECT_OBJECT_ID':self.project_id})
+        self.assertEqual(json.loads(result.stdout)['project']['workingRecords'],'backlog')
+
+    def test_invalid_new_project_pm_marker_is_not_silently_ignored(self):
+        self.registry['projects'][0]['workingRecords']='other-tracker';self.write_registry()
+        result=self.node('console.log(JSON.stringify(m.resolveProject()))',{'PROJECT_OBJECT_ID':self.project_id})
+        self.assertIn('invalid workingRecords',json.loads(result.stdout)['error'])
+
     def test_catchup_reports_probe_failure_without_claiming_issue_state(self):
         helper, _ = self.backlog_probe(2)
         result = self.node(CATCHUP_EXPRESSION, {"PROJECT_OBJECT_ID": self.project_id, "PROJECT_OBJECT_BACKLOG_CLI": str(helper)})

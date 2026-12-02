@@ -23,9 +23,10 @@ class NativeConnectedTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix='connected-ui.', dir=cache))
         print(f'Connected HTTP/UI artifacts: {root}', flush=True)
         project, alpha, beta = [str(uuid.uuid4()) for _ in range(3)]
+        native_pm = os.environ.get('BACKLOG_NEW_PROJECT_PM') == '1'
         data = root / 'data'; home = data / 'projects' / project
         home.mkdir(parents=True)
-        (data / 'projects.json').write_text(json.dumps({'version': 1, 'projects': [{'id': project, 'name': 'Fixture project', 'mainDirectory': str(root)}]}))
+        (data / 'projects.json').write_text(json.dumps({'version': 1, 'projects': [{'id': project, 'name': 'Fixture project', 'mainDirectory': str(root), **({'workingRecords':'backlog'} if native_pm else {})}]}))
         streams = [{'id': alpha, 'name': 'Alpha'}, {'id': beta, 'name': 'Beta'}]
         (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': streams}))
         ports = []
@@ -33,7 +34,11 @@ class NativeConnectedTests(unittest.TestCase):
             with socket.socket() as s:
                 s.bind(('127.0.0.1', 0)); ports.append(s.getsockname()[1])
         scopes = [{'projectId': project, 'streamId': key if key != project else None, 'port': port} for key, port in zip([project, alpha, beta], ports)]
-        config = root / 'settings.json'; config.write_text(json.dumps({'binary': os.environ['BACKLOG_TEST_BINARY'], 'scopes': scopes, 'projects': []}))
+        config = root / 'settings.json'; config.write_text(json.dumps({'binary': os.environ['BACKLOG_TEST_BINARY'], 'scopes': [] if native_pm else scopes, 'projects': [], 'newProjects':native_pm, 'defaultPorts':[min(ports),max(ports)]}))
+        if native_pm:
+            # Explicit test-server use: previously reserved aliases in the shared pool.
+            # Creation itself has a separate no-allocation acceptance test.
+            (data/'.backlog-default-ports.json').write_text(json.dumps({'version':1,'ports':dict(zip([project,alpha,beta],ports))}))
         env = {**os.environ, 'PROJECT_OBJECT_DATA_DIR': str(data), 'PROJECT_BACKLOG_CONFIG': str(config), 'PYTHONPATH': str(ROOT.parent / 'project-object/lib'), 'PYTHONDONTWRITEBYTECODE': '1'}
         stores = {}
         for key, name in [(project, 'Fixture project'), (alpha, 'Alpha'), (beta, 'Beta')]:
@@ -220,14 +225,14 @@ class NativeConnectedTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as error: opener.open(unavailable_req, timeout=20)
             self.assertEqual(error.exception.code, 409)
             # Parent archival also invalidates every scope's mutation authority.
-            (data / 'projects.json').write_text(json.dumps({'version':1,'projects':[{'id':project,'name':'Fixture project','mainDirectory':str(root),'archivedAt':'2026-01-01'}]}))
+            (data / 'projects.json').write_text(json.dumps({'version':1,'projects':[{'id':project,'name':'Fixture project','mainDirectory':str(root),'archivedAt':'2026-01-01',**({'workingRecords':'backlog'} if native_pm else {})}]}))
             with self.assertRaises(urllib.error.HTTPError) as error: opener.open(unavailable_req, timeout=20)
             self.assertEqual(error.exception.code, 409)
             (home / 'streams.json').write_text('{')
             with self.assertRaises(urllib.error.HTTPError): request('/api/connected')
             if browser_open:
                 browser('run-code', "async page => { await page.getByRole('button', {name: 'Refresh', exact: true}).click(); await page.getByRole('alert').filter({hasText: 'Refresh failed'}).waitFor(); return {failedSnapshotVisible: true}; }")
-            (root / 'result.json').write_text(json.dumps({'http': True, 'duplicateIds': True, 'originGuards': True, 'ownerEditRefresh': True, 'guardedOwnerOpen': True, 'archiveNavigationRejected': True, 'partialCoverage': True, 'corruptRegistryRejected': True, 'nativeMutationsLifecycleGuarded': True, 'customPrefixMatchesCli': True, 'headlessUi': browser_open}))
+            (root / 'result.json').write_text(json.dumps({'http': True, 'duplicateIds': True, 'originGuards': True, 'ownerEditRefresh': True, 'guardedOwnerOpen': True, 'archiveNavigationRejected': True, 'partialCoverage': True, 'corruptRegistryRejected': True, 'nativeMutationsLifecycleGuarded': True, 'customPrefixMatchesCli': True, 'registryPMWithSharedPorts': native_pm, 'headlessUi': browser_open}))
         finally:
             if browser_open: browser('close')
             alpha_server.terminate(); server.terminate()

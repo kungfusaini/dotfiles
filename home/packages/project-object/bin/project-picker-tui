@@ -276,7 +276,7 @@ def load_scope_context(project, stream=None):
 
     next_step = next((event["next"] for event in reversed(events) if event.get("next")), None)
     next_source = "worklog" if next_step else None
-    if not next_step:
+    if not next_step and project.get("workingRecords") != "backlog":
         next_step = _todo_next_step(scope_home)
         next_source = "TODO" if next_step else None
 
@@ -295,14 +295,17 @@ def load_scope_context(project, stream=None):
     }
 
 
-def initialize_project_home(project, home=None):
+def initialize_project_home(project, home=None, use_backlog=None):
     home = home or project_home(project)
     ensure_directory(home)
-    ensure_directory(home / "plans")
+    native_pm = project.get("workingRecords") == "backlog"
+    if not native_pm:
+        ensure_directory(home / "plans")
     ensure_directory(home / "skills")
     ensure_directory(home / "snapshots")
     ensure_directory(home / "worklogs")
-    use_backlog = any(not (home / name).exists() for name in ("AGENTS.md", "TODO.md", "NOTES.md")) and backlog_configured(project)
+    if use_backlog is None:
+        use_backlog = native_pm or (any(not (home / name).exists() for name in ("AGENTS.md", "TODO.md", "NOTES.md")) and backlog_configured(project))
     records_guidance = (
         "For this scope, use scoped `project-backlog`: Drafts for ideas, Documents for developed notes/plans, Issues for intended work. Agents maintain records; legacy TODO/NOTES are task-free pointers. Streams follow their own configured policy."
         if use_backlog else
@@ -323,11 +326,22 @@ Project guidance and Project Object-owned skills are inherited by streams. Repos
         "NOTES.md": "# Notes\n\nWorking notes and plans use scoped `project-backlog` Documents; ideas use Drafts.\n" if use_backlog else "# Notes\n",
         "TODO.md": "# Work\n\nCurrent work uses scoped `project-backlog` Issues. Do not add tasks here.\n" if use_backlog else "# Todo\n\n## Now\n\n## Next\n\n## Waiting\n",
     }
+    if native_pm:
+        files = {"AGENTS.md": files["AGENTS.md"].replace("legacy TODO/NOTES are task-free pointers", "do not create TODO.md/NOTES.md or a parallel task list")}
     for name, content in files.items():
         target = home / name
         if not target.exists():
             target.write_text(content)
         ensure_private_file(target)
+
+
+def new_project_backlog_enabled():
+    if not PROJECT_BACKLOG:
+        return False
+    result = subprocess.run([PROJECT_BACKLOG, "new-projects"], capture_output=True, text=True, timeout=10)
+    if result.returncode not in (0, 1):
+        raise RuntimeError("Cannot determine new-project PM policy: " + result.stderr)
+    return result.returncode == 0
 
 
 def backlog_configured(project, stream=None):
@@ -345,9 +359,10 @@ def backlog_configured(project, stream=None):
 def initialize_stream_home(project, stream, home=None, scope=None, initial_tasks=None):
     home = home or stream_home(project, stream)
     ensure_directory(home)
-    for directory in ("plans", "skills", "snapshots", "worklogs"):
+    native_pm = project.get("workingRecords") == "backlog"
+    for directory in (("skills", "snapshots", "worklogs") if native_pm else ("plans", "skills", "snapshots", "worklogs")):
         ensure_directory(home / directory)
-    use_backlog = any(not (home / name).exists() for name in ("AGENTS.md", "TODO.md", "NOTES.md")) and backlog_configured(project, stream)
+    use_backlog = native_pm or (any(not (home / name).exists() for name in ("AGENTS.md", "TODO.md", "NOTES.md")) and backlog_configured(project, stream))
     records_guidance = (
         "Use scoped `project-backlog` for working records: Drafts for ideas, Documents for developed notes/plans, Issues for intended work. Agents maintain them. `TODO.md` and `NOTES.md` are task-free pointers, not parallel records; existing research/prototype artifacts stay at their referenced paths."
         if use_backlog else
@@ -370,6 +385,8 @@ Keep stable stream scope and rules here and completed history in the worklog. {r
         "NOTES.md": "# Notes\n\nWorking notes and plans use scoped `project-backlog` Documents; ideas use Drafts.\n" if use_backlog else "# Notes\n",
         "TODO.md": "# Work\n\nCurrent work uses scoped `project-backlog` Issues. Do not add tasks here.\n" if use_backlog else f"# Todo\n\n## Now\n\n{task_block}## Next\n\n## Waiting\n",
     }
+    if native_pm:
+        files = {"AGENTS.md": files["AGENTS.md"].replace("`TODO.md` and `NOTES.md` are task-free pointers, not parallel records", "do not create TODO.md/NOTES.md or a parallel task list")}
     for name, content in files.items():
         target = home / name
         if not target.exists():
@@ -1494,6 +1511,8 @@ def _create_stream_locked(project, registry, name, scope=None, initial_tasks=Non
     try:
         use_backlog = initialize_stream_home(project, stream, staging_home, scope, initial_tasks)
         if use_backlog:
+            if not PROJECT_BACKLOG:
+                raise RuntimeError("This project requires PM records, but project-backlog is unavailable")
             # Keep initialization entirely unpublished. Ordinary discovery/open/
             # record access cannot reach this UUID until all initial issues exist.
             env = {**os.environ, "PROJECT_OBJECT_ID": project["id"], "PROJECT_OBJECT_STREAM_ID": stream["id"]}
@@ -1561,17 +1580,68 @@ def create_project(registry, name, directory):
     if final_home.exists() or final_home.is_symlink():
         raise RuntimeError(f"Project home already exists: {final_home}")
 
+    use_backlog = new_project_backlog_enabled()
+    if use_backlog:
+        project["workingRecords"] = "backlog"
     registry_before = list(registry["projects"])
+    publication_attempted = renamed = False
+    previous_signals = {}
+    cancellation = {"requested": False, "process": None}
+    if threading.current_thread() is threading.main_thread():
+        def cancelled(_number, _frame):
+            cancellation["requested"] = True
+            process = cancellation["process"]
+            if process is not None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        for number in (signal.SIGTERM, signal.SIGINT):
+            previous_signals[number] = signal.signal(number, cancelled)
     try:
-        initialize_project_home(project, staging_home)
+        initialize_project_home(project, staging_home, use_backlog=True if use_backlog else None)
+        if use_backlog:
+            env = {**os.environ, "PROJECT_OBJECT_ID": project["id"], "PROJECT_OBJECT_STREAM_ID": ""}
+            run_record_command([PROJECT_BACKLOG, "prepare-project", "--project-id", project["id"],
+                                "--name", project["name"], "--staging", str(staging_home)],
+                               env, timeout=360, cancellation=cancellation)
+            # Initialization can take time. Do not overwrite concurrent registrations
+            # or publish a workspace whose name became occupied while preparing it.
+            latest, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
+            validate_name(name, latest["projects"])
+            if name in registered_workspace_names(latest) or live_workspace_exists(name):
+                raise RuntimeError("Project workspace became occupied during PM initialization")
+            registry.clear()
+            registry.update(latest)
+            registry_before = list(registry["projects"])
+        if cancellation["requested"]:
+            raise RuntimeError("Project creation cancelled before publication")
+        if final_home.exists() or final_home.is_symlink():
+            raise RuntimeError("Project home became occupied during initialization")
         staging_home.replace(final_home)
+        renamed = True
         registry["projects"].append(project)
+        publication_attempted = True
         write_json_atomic(REGISTRY_PATH, registry)
     except Exception:
         registry["projects"] = registry_before
+        if publication_attempted:
+            try:
+                saved, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
+            except Exception as visibility_error:
+                raise RuntimeError(f"Project publication is uncertain; retained {final_home} for recovery") from visibility_error
+            committed = next((p for p in saved["projects"] if p["id"] == project["id"]), None)
+            if committed:
+                registry.clear()
+                registry.update(saved)
+                return committed
         shutil.rmtree(staging_home, ignore_errors=True)
-        shutil.rmtree(final_home, ignore_errors=True)
+        if renamed:
+            shutil.rmtree(final_home, ignore_errors=True)
         raise
+    finally:
+        for number, handler in previous_signals.items():
+            signal.signal(number, handler)
     return project
 
 
