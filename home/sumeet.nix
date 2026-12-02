@@ -136,7 +136,7 @@ in
       newProjects = true;
       defaultPorts = [ 16600 19999 ];
       # Approved working-record cutover: prepared projects inherit PM in future streams.
-      # Elijah and Arcane Codex remain deferred while their live records are reconciled.
+      # Elijah remains deferred while its live records are reconciled.
       projects = [{
         projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";
         ports = [ 16421 16520 ];
@@ -176,6 +176,10 @@ in
         # Corda
         projectId = "9e10003f-0e92-458d-b197-0ae0716ab56d";
         ports = [ 22800 22899 ];
+      } {
+        # Arcane Codex (reconciled after its active writers settled)
+        projectId = "8e1b4cba-4b71-4b0c-902b-9ea9ea57bbc3";
+        ports = [ 22900 22999 ];
       }];
       # Keep the established Agents viewer's URL and service identity.
       scopes = [{
