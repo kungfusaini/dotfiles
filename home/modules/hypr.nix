@@ -140,7 +140,7 @@ in
         (bind "SUPER + bracketright" "hl.dsp.group.next()" { })
         (bind "SUPER + bracketleft" "hl.dsp.group.prev()" { })
         (bind "SUPER + SHIFT + G" ''hl.dsp.group.lock_active({action="toggle"})'' { })
-        (exec "SUPER + E" "dolphin")
+        (exec "SUPER + E" "arcane-authoring")
         (bind "SUPER + F" "hl.dsp.window.fullscreen()" { })
         (bind "SUPER + V" ''hl.dsp.window.float({action="toggle"})'' { })
         (exec "SUPER + SPACE" "wofi --show drun")

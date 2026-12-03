@@ -41,6 +41,7 @@ in
     ./modules/agent-lid-sleep.nix
     ./modules/tablet-workspace.nix
     ./modules/vim.nix
+    ./modules/arcane-authoring.nix
     ./modules/voxtype.nix
     ./modules/waybar.nix
     ./modules/yazi.nix
