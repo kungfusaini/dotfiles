@@ -24,6 +24,7 @@ in
   imports = [
     ./modules/codex-usage.nix
     ./modules/command-center-roundup.nix
+    ./modules/release-cache.nix
     ./modules/agent-techniques-weekly.nix
     ./modules/life-atlas-audio.nix
     ./modules/laptop-instrument.nix
