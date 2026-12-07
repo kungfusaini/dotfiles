@@ -22,6 +22,7 @@ await commands.catchup.handler('picker follow-up', {
 });
 console.log(JSON.stringify(sent));
 """
+REENTER_EXPRESSION = CATCHUP_EXPRESSION.replace("commands.catchup.handler", "commands.reenter.handler")
 
 
 class ExtensionTests(unittest.TestCase):
@@ -513,6 +514,117 @@ console.log(JSON.stringify({ existedBefore, existsAfter: fs.existsSync(snapshot)
         self.assertNotIn("then TODO.md as the current task list", prompt)
         self.assertIn("Do not call project-backlog record commands", prompt)
         self.assertNotIn("task list --plain", prompt)
+
+    def assert_warm_reentry(self, prompt):
+        self.assertIn("I have lost the mental context", prompt)
+        self.assertIn("Rebuild my understanding before giving implementation detail", prompt)
+        self.assertIn("what we are trying to achieve and why it matters", prompt)
+        self.assertIn("small map of the relevant pieces and how they connect", prompt)
+        self.assertIn("key decisions and their reasons", prompt)
+        self.assertIn("actual stopping point", prompt)
+        self.assertIn("one manageable first step", prompt)
+        self.assertIn("what I actually need to do or decide", prompt)
+        self.assertIn("nothing is waiting on me", prompt)
+        self.assertIn("do not edit files or records, append worklogs", prompt)
+        self.assertIn("A suggested next step is not authorization", prompt)
+        self.assertIn("do not access credentials, browser sessions or external services", prompt)
+        self.assertIn("stale, missing or contradictory", prompt)
+        self.assertIn("Do not front-load test counts", prompt)
+        self.assertIn("rather than ticket IDs as shorthand", prompt)
+        self.assertNotIn("Assume I remember", prompt)
+        self.assertNotIn("exactly these headings", prompt)
+
+    def test_reenter_project_restores_context_with_optional_focus(self):
+        result = self.node(REENTER_EXPRESSION, {"PROJECT_OBJECT_ID": self.project_id})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = json.loads(result.stdout)
+        self.assert_warm_reentry(prompt)
+        self.assertIn("Alpha project", prompt)
+        self.assertIn("small project-wide map", prompt)
+        self.assertIn("bounded active-stream summaries", prompt)
+        self.assertIn("TODO.md for current tasks", prompt)
+        self.assertIn("picker follow-up", prompt)
+        self.assertIn(str(self.home / self.project_id / "AGENTS.md"), prompt)
+        self.assertIn(str(self.home / self.project_id / "worklogs" / "events.jsonl"), prompt)
+
+    def test_reenter_enabled_stream_scopes_reads_without_injecting_records(self):
+        stream_id = str(uuid.uuid4())
+        (self.home / self.project_id / "streams.json").write_text(json.dumps({"version": 1, "streams": [{"id": stream_id, "name": "Work"}]}))
+        scope = self.home / self.project_id / "streams" / stream_id
+        scope.mkdir(parents=True)
+        (scope / "AGENTS.md").write_text("SCOPE_BODY_MUST_NOT_BE_INJECTED")
+        before = {p: p.read_bytes() for p in scope.rglob("*") if p.is_file()}
+        helper, calls = self.backlog_probe(0)
+        result = self.node(REENTER_EXPRESSION, {"PROJECT_OBJECT_ID": self.project_id, "PROJECT_OBJECT_STREAM_ID": stream_id, "PROJECT_OBJECT_BACKLOG_CLI": str(helper)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        prompt = json.loads(result.stdout)
+        self.assert_warm_reentry(prompt)
+        self.assertIn("Work stream in the Alpha project", prompt)
+        self.assertIn("Stay anchored to this stream", prompt)
+        self.assertIn("do not sweep sibling chats", prompt)
+        self.assertIn(str(scope / "AGENTS.md"), prompt)
+        self.assertIn(f"PROJECT_OBJECT_ID={self.project_id} PROJECT_OBJECT_STREAM_ID={stream_id}", prompt)
+        for listing in ("task list --plain --max-count 12", "draft list --plain --max-count 8", "doc list --plain --max-count 12"):
+            self.assertIn(listing, prompt)
+        self.assertIn("Read relevant task details and document bodies", prompt)
+        self.assertIn("Drafts are uncommitted ideas", prompt)
+        self.assertNotIn("SCOPE_BODY_MUST_NOT_BE_INJECTED", prompt)
+        self.assertEqual(json.loads(calls.read_text()), ["enabled", "--project-id", self.project_id, "--stream-id", stream_id])
+        self.assertEqual({p: p.read_bytes() for p in scope.rglob("*") if p.is_file()}, before)
+
+    def test_reenter_record_availability_matrix(self):
+        for pm_marked, helper_status in ((False, 1), (False, 2), (True, 1), (True, 2)):
+            with self.subTest(pm_marked=pm_marked, helper_status=helper_status):
+                if pm_marked:
+                    self.registry["projects"][0]["workingRecords"] = "backlog"
+                else:
+                    self.registry["projects"][0].pop("workingRecords", None)
+                self.write_registry()
+                helper, _ = self.backlog_probe(helper_status)
+                for executable in (helper, self.root / "missing-helper"):
+                    result = self.node(REENTER_EXPRESSION, {"PROJECT_OBJECT_ID": self.project_id, "PROJECT_OBJECT_BACKLOG_CLI": str(executable)})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    prompt = json.loads(result.stdout)
+                    self.assert_warm_reentry(prompt)
+                    if helper_status == 2 or pm_marked:
+                        # A missing helper is legacy only for an unmarked scope.
+                        if executable != helper and not pm_marked:
+                            self.assertIn("TODO.md for current tasks", prompt)
+                            continue
+                        self.assertIn("availability could not be verified", prompt)
+                        self.assertIn("Do not call project-backlog record commands", prompt)
+                        self.assertNotIn("TODO.md for current tasks", prompt)
+                    else:
+                        self.assertIn("TODO.md for current tasks", prompt)
+                    self.assertNotIn("task list --plain", prompt)
+
+    def test_reenter_guards_busy_unattached_and_bad_context(self):
+        expression = """
+const commands = {}, notices = [], sent = [];
+m.default({on: () => {}, registerTool: () => {},
+  registerCommand: (name, command) => { commands[name] = command; },
+  sendUserMessage: message => sent.push(message)});
+await commands.reenter.handler('', {isIdle: () => IDLE, ui: {notify: (...args) => notices.push(args)}});
+console.log(JSON.stringify({notices, sent}));
+"""
+        cases = [(False, {}, "Wait for the current response"), (True, {}, "No project object")]
+        for idle, environment, notice in cases:
+            result = self.node(expression.replace("IDLE", str(idle).lower()), environment)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            output = json.loads(result.stdout)
+            self.assertEqual(output["sent"], [])
+            self.assertIn(notice, output["notices"][0][0])
+        (self.data / "projects.json").write_text("{")
+        result = self.node(expression.replace("IDLE", "true"), {"PROJECT_OBJECT_ID": self.project_id})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = json.loads(result.stdout)
+        self.assertEqual(output["sent"], [])
+        self.assertIn("Project context error", output["notices"][0][0])
+
+    def test_reenter_empty_focus_has_no_placeholder(self):
+        result = self.node(REENTER_EXPRESSION.replace("'picker follow-up'", "'  '"), {"PROJECT_OBJECT_ID": self.project_id})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Pay particular attention", json.loads(result.stdout))
 
     def test_stream_create_tool_registers_stream_without_opening_workspace(self):
         hyprctl = self.root / "hyprctl"

@@ -1369,6 +1369,62 @@ export default function projectObjectExtension(pi: ExtensionAPI) {
     },
   });
 
+  pi.registerCommand("reenter", {
+    description: "Rebuild context and find your feet in the attached project or stream",
+    handler: async (args, ctx) => {
+      if (!ctx.isIdle()) {
+        ctx.ui.notify("Wait for the current response to finish before running /reenter", "warning");
+        return;
+      }
+      if (!resolution.project && !resolution.error) resolution = resolveProject();
+      if (resolution.error) {
+        ctx.ui.notify(`Project context error: ${resolution.error}`, "error");
+        return;
+      }
+      const project = resolution.project;
+      if (!project) {
+        ctx.ui.notify("No project object is attached to this Pi session", "warning");
+        return;
+      }
+
+      const optionalFocus = args.trim();
+      const stream = resolution.stream;
+      const scopeHome = stream?.streamHome || project.projectHome;
+      const mainDirectory = stream?.mainDirectory || project.mainDirectory;
+      const scopeDescription = stream ? `${stream.name} stream in the ${project.name} project` : `${project.name} project`;
+      const backlogState = backlogCatchupState(project, stream);
+      const recordGuidance = backlogState === "legacy"
+        ? "Use TODO.md for current tasks and relevant NOTES.md/context documents for reasoning. Check them against newer evidence; do not assume an old task list is current."
+        : backlogState === "enabled" ? [
+          `Use this exact scope prefix for CLI reads: PROJECT_OBJECT_ID=${project.id} PROJECT_OBJECT_STREAM_ID=${stream?.id || ""} project-backlog`,
+          "Start with task list --plain --max-count 12, draft list --plain --max-count 8 and doc list --plain --max-count 12; filter or page only when needed. Read relevant task details and document bodies to recover purpose, decisions and blockers, not just status.",
+          "Drafts are uncommitted ideas, not agreed next tasks. Consult legacy TODO.md or NOTES.md only for relevant historical context, not as the current task list.",
+        ].join("\n") : [
+          "Backlog scope availability could not be verified. Do not call project-backlog record commands, which could initialize an absent store.",
+          "Use available stable context and worklog/Git evidence, but do not infer current issue state from legacy TODO.md or claim the backlog is empty. State what could not be checked.",
+        ].join("\n");
+      pi.sendUserMessage([
+        `Help me find my feet again in the ${scopeDescription}. I have lost the mental context, not just missed a few updates.`,
+        "This is warm re-entry, not a longer status report. Rebuild my understanding before giving implementation detail. Do not assume I remember the purpose, component names, previous decisions or how the threads connect. Treat me as a returning collaborator, not a beginner learning the whole field.",
+        "This is read-only orientation: do not edit files or records, append worklogs, initialize stores, promote ideas, resume implementation, deploy, or take external actions. A suggested next step is not authorization to execute it. Use local read-only evidence; do not access credentials, browser sessions or external services.",
+        `Read the attached scope's AGENTS.md and relevant project context for purpose, then a bounded tail of newest relevant worklog entries. Follow an older decision or relevant document only when needed to explain why we took this direction. Inspect uncommitted Git changes and recent commits when the working directory is a Git repository. Treat repository/application evidence as authoritative for mutable facts; distinguish recorded decisions, current verified state and inference. Say when evidence is stale, missing or contradictory rather than inventing a coherent story.`,
+        stream
+          ? "Use inherited project context and, only if needed, a bounded parent worklog/stream-summary read to explain how this thread fits. Stay anchored to this stream; do not sweep sibling chats, unrelated stores or archived work. Keep detailed stream findings local."
+          : "Build a small project-wide map from current project context and bounded active-stream summaries, including unresolved projectAttention entries when relevant. Select only the few threads that explain the current work; do not replay every chat or enumerate the whole backlog. Keep each stream's detailed records with its owner.",
+        recordGuidance,
+        `Scope instructions: ${join(scopeHome, "AGENTS.md")}`,
+        `Worklog: ${join(scopeHome, "worklogs", "events.jsonl")}`,
+        `Scope home: ${scopeHome}`,
+        `Project home: ${project.projectHome}`,
+        `Main directory: ${mainDirectory}`,
+        "Lead with a short, human explanation of what we are trying to achieve and why it matters. Then give a small map of the relevant pieces and how they connect, recover the key decisions and their reasons, and locate the actual stopping point (finished, unfinished, blocked or uncertain). Explain why each detail matters instead of listing accomplishments.",
+        "Use short, natural sections in that order, with progressive detail. Aim for a few minutes of easy reading, not an exhaustive report. Introduce unfamiliar names and acronyms by their role when first needed. Use plain-language descriptions rather than ticket IDs as shorthand. Do not front-load test counts, hashes, branches, file paths or implementation jargon; include supporting evidence only when it changes understanding, with optional pointers at the end.",
+        "End with one manageable first step that helps me reconnect, such as looking at one relevant example or understanding one pending choice. Separate what I actually need to do or decide from work the agent can do under existing approval; say plainly when nothing is waiting on me. Do not present a menu of tasks, manufacture a decision, demand a rebrief from me, or promise restored flow. Offer to unpack the next layer without doing the work.",
+        optionalFocus ? `Pay particular attention to: ${optionalFocus}` : "",
+      ].filter(Boolean).join("\n"));
+    },
+  });
+
   pi.registerCommand("project", {
     description: "Show the project object attached to this Pi session",
     handler: async (_args, ctx) => {
