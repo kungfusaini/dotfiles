@@ -32,7 +32,12 @@ let
   };
 in
 {
-  home.packages = [ ardourPipewire pkgs.vmpk guideLauncher ];
+  home.packages = [ ardourPipewire pkgs.vmpk guideLauncher pkgs.surge-xt ];
+
+  # Make the native VST3 discoverable at its standard per-user location,
+  # independently of a running desktop's inherited plugin-search environment.
+  home.file.".vst3/Surge XT.vst3".source =
+    "${pkgs.surge-xt}/lib/vst3/Surge XT.vst3";
 
   xdg.desktopEntries.laptop-keyboard-guide = {
     name = "Laptop Keyboard Guide";

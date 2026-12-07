@@ -46,9 +46,36 @@ session. The first-use starter already includes that blank region.
 - Right-click the transport toolbar to restore hidden toolbar groups.
 - **Session → Add New Track, Bus, VCA or Foldback**: add another instrument.
 
+## Surge XT: categorized synth sounds
+
+Surge XT is installed alongside the existing SoundFont player, not instead of
+it. Add a **separate MIDI track** with the native **Surge XT (VST3)** as its
+instrument (not **Surge XT Effects**); leave the existing track and recorded
+regions alone. VST3 is the format verified here with real MIDI/audio and a
+GUI session reopen; the separately shipped LV2 format is not the tested track.
+Open the instrument's own interface, then click the patch-name display to
+browse factory categories or use its magnifying-glass search. Start with bass,
+keys and pads for R&B; the synth does not load the FluidR3 SoundFont.
+
+Factory presets and wavetables come from the packaged Surge data. Save your
+own patches through Surge's user-preset controls, never into the Nix store.
+No session, samples, project folders or existing instruments are moved or
+rewritten by installing it. A currently running Ardour may need a plugin
+refresh or a saved, closed and reopened session to discover the new plugin.
+
+[Surge XT patch-browser manual](https://surge-synthesizer.github.io/manual-xt/)
+
 ## Verification
 
 `python3 -m unittest discover -s tests -p 'test_ardour_*.py'`
+
+`tests/surge_session_fixture.py`, run through `private-x11-run` with explicit
+source-session and Ardour/Surge/JACK package paths, creates a new blank native
+track on a private copy. Its MCP control surface exists only in that isolated
+network namespace; it is never enabled in the actual session. The probe tests
+an add-only snapshot transplant, reopens it in Ardour's real GUI engine, and
+records the new track's own output after adding a private test note. Its
+exported route and playlist remain blank; no test MIDI is adopted into music.
 
 The real Ardour GUI was exercised on an isolated Xvfb display with temporary
 preferences and a private PulseAudio null sink (no microphone or hardware
