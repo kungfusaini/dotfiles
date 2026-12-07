@@ -22,6 +22,7 @@ let
 in
 {
   imports = [
+    ./modules/kontakt.nix
     ./modules/codex-usage.nix
     ./modules/command-center-roundup.nix
     ./modules/release-cache.nix

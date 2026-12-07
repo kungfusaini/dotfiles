@@ -145,6 +145,27 @@
         "type": "github"
       }
     },
+    "ni-wine": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs-unstable"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796566130,
+        "narHash": "sha256-jMofWfmFERYTamubHPrRIVFeLWPyeOEXSr7Uw44VPkQ=",
+        "owner": "selimbucher",
+        "repo": "native-instruments",
+        "rev": "8b5900a3d7ae80ccd8e8b472b0c08ab03d6599b2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "selimbucher",
+        "repo": "native-instruments",
+        "rev": "8b5900a3d7ae80ccd8e8b472b0c08ab03d6599b2",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1794890597,
@@ -211,6 +232,7 @@
         "backlog-md": "backlog-md",
         "home-manager": "home-manager",
         "mewtion": "mewtion",
+        "ni-wine": "ni-wine",
         "nixpkgs": "nixpkgs_2",
         "nixpkgs-unstable": "nixpkgs-unstable",
         "sops-nix": "sops-nix",

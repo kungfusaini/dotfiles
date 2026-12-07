@@ -4,6 +4,10 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
+    ni-wine = {
+      url = "github:selimbucher/native-instruments/8b5900a3d7ae80ccd8e8b472b0c08ab03d6599b2";
+      inputs.nixpkgs.follows = "nixpkgs-unstable";
+    };
     # Exact upstream snapshot exercised by the isolated Command Center trial.
     backlog-md.url = "github:MrLesk/Backlog.md/92be610a15999140ce34ca5d584aa4e78f73a9f3";
     wshowkeys = {
@@ -25,7 +29,7 @@
     };
   };
 
-  outputs = { self, nixpkgs, nixpkgs-unstable, backlog-md, wshowkeys, mewtion, home-manager, spicetify-nix, sops-nix }:
+  outputs = { self, nixpkgs, nixpkgs-unstable, ni-wine, backlog-md, wshowkeys, mewtion, home-manager, spicetify-nix, sops-nix }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -56,6 +60,16 @@
         ];
       };
     in {
+      packages.${system}.kontakt-tools = let
+        audioPkgs = import nixpkgs-unstable {
+          inherit system;
+          config.allowUnfree = true;
+          overlays = [ ni-wine.overlays.yabridge ];
+        };
+      in audioPkgs.callPackage ./home/packages/kontakt {
+        niWine = ni-wine.packages.${system}.default;
+      };
+
       devShells.${system} = let
         pythonShell = pkgs.mkShell {
           packages = [
@@ -88,6 +102,7 @@
           sops-nix.nixosModules.sops
           home-manager.nixosModules.home-manager
           {
+            home-manager.extraSpecialArgs.kontakt-tools = self.packages.${system}.kontakt-tools;
             home-manager.useGlobalPkgs = true;
             home-manager.useUserPackages = true;
             home-manager.backupFileExtension = "hm-backup";
