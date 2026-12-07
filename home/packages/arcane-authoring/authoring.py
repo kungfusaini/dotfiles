@@ -16,7 +16,7 @@ from urllib.request import urlopen
 
 from entries import atomic_write, ensure_entry, locked, read_regular, safe_directory, uuid_string
 from hyprland_control import desktop_argv, rule_args
-from project_object import read_registry, read_stream_registry_view, stream_workspace_name
+from project_object import RegistryError, read_registry, read_stream_registry_view, stream_workspace_name
 from agent_browser import app_launch_matches
 
 PROJECT = '8e1b4cba-4b71-4b0c-902b-9ea9ea57bbc3'
@@ -51,7 +51,14 @@ def desktop(operation, argument):
 
 
 def resolve_scope(workspace=None, stream_id=None):
-    registry, _ = read_registry(DATA / 'projects.json', DATA)
+    try:
+        registry, _ = read_registry(DATA / 'projects.json', DATA)
+    except (OSError, RegistryError, UnicodeDecodeError):
+        # A compositor hotkey may still open the ordinary file manager when
+        # project identity cannot be read. Never guess an authoring scope.
+        if stream_id:
+            raise
+        return None
     project = next((p for p in registry['projects'] if p['id'] == PROJECT and not p.get('archivedAt')), None)
     if not project:
         if stream_id:
@@ -279,7 +286,9 @@ def verify_invoking_workspace(workspace):
     api = runpy.run_path(str(implementation if implementation.exists() else helper))
     old = os.environ.get('PROJECT_OBJECT_WORKSPACE_NAME')
     try:
-        os.environ['PROJECT_OBJECT_WORKSPACE_NAME'] = workspace
+        # The expected target is not evidence of terminal ownership. Disable
+        # the helper's environment fallback so missing/ambiguous ancestry fails.
+        os.environ.pop('PROJECT_OBJECT_WORKSPACE_NAME', None)
         actual = api['invoking_workspace'](api['hypr_clients']())
     finally:
         if old is None:
@@ -290,8 +299,11 @@ def verify_invoking_workspace(workspace):
         raise ValueError('Explicit stream does not match the invoking terminal workspace; refusing to launch')
 
 
-def launch_terminal(args, class_name, workspace):
-    verify_invoking_workspace(workspace)
+def launch_terminal(args, class_name, workspace, *, from_hotkey=False):
+    # A compositor hotkey has no terminal ancestor; open_view captures its
+    # workspace once. Explicit stream handoffs must prove terminal ownership.
+    if not from_hotkey:
+        verify_invoking_workspace(workspace)
     # Bounded stable rule per role/stream; independent stream launches must not
     # overwrite or disable one another's focus-suppression policy.
     rule = 'arcane-authoring-terminal-' + class_name
@@ -346,7 +358,7 @@ def open_view(args):
             pi = exact_class(clients, pi_class, workspace)
         if pi is None:
             pi = launch_terminal(['project-terminal', '--project-id', PROJECT, '--stream-id', stream['id'],
-                                 '--class', pi_class, '--', 'pi'], pi_class, workspace)
+                                 '--class', pi_class, '--', 'pi'], pi_class, workspace, from_hotkey=not args.stream)
         state['pi'] = record_window(pi)
         atomic_write(state_file, state)
         nvim_class = 'arcane-nvim-' + stream['id']
@@ -354,7 +366,7 @@ def open_view(args):
         if nvim is None:
             nvim = launch_terminal(['kitty', '--class', nvim_class, '--title', 'Codex · ' + stream['name'],
                                     '--directory', str(Path(entry['file']).parent), '--', 'nvim',
-                                    '--listen', str(RUNTIME / (stream['id'] + '.nvim.sock')), '--', entry['file']], nvim_class, workspace)
+                                    '--listen', str(RUNTIME / (stream['id'] + '.nvim.sock')), '--', entry['file']], nvim_class, workspace, from_hotkey=not args.stream)
         state['nvim'] = record_window(nvim)
         atomic_write(state_file, state)
         preview = same_window(state.get('preview'), query('clients'), workspace)

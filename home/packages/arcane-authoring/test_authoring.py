@@ -182,6 +182,49 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'repair'):
                 app.resolve_scope(workspace='Arcane Codex · Demo')
 
+    def test_damaged_project_registry_keeps_dolphin_but_refuses_explicit_scope(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(app, 'DATA', Path(directory)):
+            for content in (b'{', json.dumps({'version': 1, 'projects': [{'id': 'invalid'}]}).encode(), b'\xff'):
+                (Path(directory) / 'projects.json').write_bytes(content)
+                with self.subTest(content=content), \
+                     patch.object(app, 'query', return_value={'name': 'Other project · Stream'}), \
+                     patch.object(app.subprocess, 'Popen') as launch, \
+                     patch.object(app, 'ensure_entry') as create:
+                    app.open_view(argparse.Namespace(stream=None))
+                    launch.assert_called_once_with(['dolphin'], start_new_session=True)
+                    create.assert_not_called()
+                    with self.assertRaises((app.RegistryError, UnicodeDecodeError)):
+                        app.resolve_scope(stream_id=STREAM)
+
+    def test_real_workspace_verifier_requires_unambiguous_terminal_ancestry(self):
+        source = os.environ.get('PROJECT_WORKSPACE_EXEC_SOURCE',
+            str(Path(__file__).resolve().parents[1] / 'project-object/bin/project-workspace-exec'))
+        api = app.runpy.run_path(source)
+        target = 'Arcane Codex · Demo'
+        cases = [([], False),
+                 ([{'pid': 123, 'workspace': {'name': 'Other'}}], False),
+                 ([{'pid': 123, 'workspace': {'name': target}},
+                   {'pid': 123, 'workspace': {'name': 'Other'}}], False),
+                 ([{'pid': 123, 'workspace': {'name': target}}], True)]
+        for clients, accepted in cases:
+            for fallback in (None, target, 'Unrelated inherited workspace'):
+                with self.subTest(clients=clients, fallback=fallback), \
+                     patch.dict(os.environ), \
+                     patch.dict(api['invoking_workspace'].__globals__, {'ancestor_pids': lambda: [123]}), \
+                     patch.object(app.runpy, 'run_path', return_value=api), \
+                     patch.object(app.shutil, 'which', return_value='/package/bin/project-workspace-exec'):
+                    api['hypr_clients'] = lambda: clients
+                    if fallback is None:
+                        os.environ.pop('PROJECT_OBJECT_WORKSPACE_NAME', None)
+                    else:
+                        os.environ['PROJECT_OBJECT_WORKSPACE_NAME'] = fallback
+                    if accepted:
+                        app.verify_invoking_workspace(target)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'invoking terminal'):
+                            app.verify_invoking_workspace(target)
+                    self.assertEqual(os.environ.get('PROJECT_OBJECT_WORKSPACE_NAME'), fallback)
+
     def test_explicit_wrong_workspace_is_refused_before_page_creation(self):
         args = argparse.Namespace(stream=STREAM, no_focus=True, bind_page=None)
         with patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM, 'name': 'Demo'}, 'Arcane Codex · Demo')), \
@@ -224,6 +267,20 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(rules[2], rules[3])
         self.assertNotEqual(rules[0], rules[2])
 
+    def test_hotkey_terminal_launch_uses_captured_workspace_without_terminal_ancestry(self):
+        target = 'Arcane Codex · Demo'
+        with patch.object(app, 'verify_invoking_workspace') as verify, \
+             patch.object(app, 'rule_args', return_value=['eval', 'ok']), \
+             patch.object(app, 'run', return_value='ok') as commands, \
+             patch.object(app, 'query', return_value=[]), \
+             patch.object(app, 'exact_class', return_value=self.client()):
+            app.launch_terminal(['kitty'], 'arcane-nvim-demo', target, from_hotkey=True)
+            verify.assert_not_called()
+            routed = next(call for call in commands.call_args_list if call.args[0][0] == 'project-workspace-exec')
+            self.assertEqual(routed.kwargs['env']['PROJECT_OBJECT_WORKSPACE_NAME'], target)
+            app.launch_terminal(['kitty'], 'arcane-nvim-demo', target)
+            verify.assert_called_once_with(target)
+
     def test_stable_distinct_ports_survive_reopen(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(app, 'STATE', Path(directory)):
             first = app.allocate_port(STREAM)
@@ -237,7 +294,7 @@ class DesktopTests(unittest.TestCase):
             stream = {'id': STREAM, 'name': 'Demo'}
             pi = self.client(role='kitty')
             clients = [pi]
-            def launch(args, class_name, target):
+            def launch(args, class_name, target, **kwargs):
                 c = self.client('0x' + str(len(clients) + 123), class_name)
                 clients.append(c)
                 return c
@@ -273,8 +330,10 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(set(arrange.call_args.args[0]), {'nvim', 'pi', 'preview'})
                 # Closing just Neovim reopens only that pane, not Pi or browser.
                 clients[:] = [c for c in clients if not c['class'].startswith('arcane-nvim-')]
+                args.stream = None  # Compositor hotkey reuses its captured workspace.
                 app.open_view(args)
                 self.assertEqual(terminal.call_count, 2)
+                self.assertTrue(terminal.call_args.kwargs['from_hotkey'])
                 self.assertEqual(len(clients), 3)
 
 

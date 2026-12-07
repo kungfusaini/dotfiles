@@ -10,7 +10,7 @@ In an active Arcane Codex stream, `arcane-authoring` opens the actual private Co
 └─────────────────┴────────────────────┘
 ```
 
-Outside an Arcane Codex stream it opens Dolphin, preserving the ordinary Super+E behavior. Resolution uses the workspace captured at keypress, not an agent's potentially unrelated environment. An approved agent handoff can target `arcane-authoring --stream UUID --no-focus`; it does not switch workspaces.
+Outside an Arcane Codex stream it opens Dolphin, preserving the ordinary Super+E behavior. A damaged project registry also falls back to Dolphin for a hotkey invocation without guessing an authoring scope; explicit stream requests and a resolved Arcane scope with a damaged stream registry still fail closed. Resolution uses the workspace captured at keypress, not an agent's potentially unrelated environment. An approved agent handoff can target `arcane-authoring --stream UUID --no-focus`; it requires independently proven, unambiguous terminal ancestry and does not switch workspaces. The requested or inherited workspace environment value cannot substitute for that proof.
 
 ## Private entries
 
@@ -38,4 +38,4 @@ The three requested windows are independently positioned floating panes using ex
 
 ## Verification
 
-The package's Nix check phase runs `python -m unittest -v test_authoring`: private creation, idempotency, source preservation, concurrent first use, interrupted registration recovery, exact existing-page adoption, explicit binding, broken associations, symlink rejection, private permissions/backups, identity validation, fractional-scale/offset three-pane geometry, PID reuse, cross-workspace refusal, duplicate windows, stable ports and repeated/missing-pane reopening without duplicate Pi/browser launches. Actual Codex parser/sidebar and browser live-save checks live with the Codex source, not this package.
+The package's Nix check phase runs `python -m unittest -v test_authoring`: private creation, idempotency, source preservation, concurrent first use, interrupted registration recovery, exact existing-page adoption, explicit binding, broken associations, symlink rejection, private permissions/backups, identity validation, damaged-registry Dolphin fallback, real workspace-verifier missing/ambiguous ancestry and environment restoration, fractional-scale/offset three-pane geometry, PID reuse, cross-workspace refusal, duplicate windows, stable ports and repeated/missing-pane reopening without duplicate Pi/browser launches. Actual Codex parser/sidebar and browser live-save checks live with the Codex source, not this package.

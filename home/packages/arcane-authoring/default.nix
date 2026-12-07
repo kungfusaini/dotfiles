@@ -9,7 +9,8 @@ in stdenvNoCC.mkDerivation {
   nativeBuildInputs = [ makeWrapper python ];
   doCheck = true;
   checkPhase = ''
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=${control.pythonPath}:${projectObject}/lib \
+    PROJECT_WORKSPACE_EXEC_SOURCE=${projectObject}/bin/.project-workspace-exec-wrapped \
+      PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=${control.pythonPath}:${projectObject}/lib \
       ${python}/bin/python -m unittest -v test_authoring
   '';
   installPhase = ''
