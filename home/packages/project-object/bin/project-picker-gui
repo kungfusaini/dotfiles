@@ -253,7 +253,7 @@ class PickerApplication(Adw.Application):
         self.loaded_agent_completions = {}
         self.seen_agent_completions = None
         self.pending_settled_scopes = set()
-        self.attention_stack = None
+        self.attention_stack = AttentionStack()
         self.context_cache = {}
         self.context_scope_targets = []
         self.context_open = False
@@ -624,40 +624,19 @@ class PickerApplication(Adw.Application):
                 pass
 
     def refresh_attention_stack(self, activity):
-        path = backend.RUNTIME_ROOT / "attention-stack.json"
-        if self.attention_stack is None:
-            try:
-                value = backend.read_json(path, {})
-            except (OSError, ValueError):
-                value = {}
-            state = value.get("stack") if isinstance(value, dict) and value.get("hyprlandInstance") == backend.HYPRLAND_INSTANCE else None
-            self.attention_stack = AttentionStack(state)
-        previous = self.attention_stack.state()
         session = backend.load_session()
         live_names = {item.get("name") for item in backend.hypr_json("workspaces") if isinstance(item, dict)}
         active = backend.active_workspace_name()
-        opened, ready = set(), set()
-        current = None
+        ready = set()
         for project, stream in self.context_targets():
             key = self.context_key(project, stream)
             scope = backend.stream_scope(project, stream) if stream else backend.project_scope(project)
             workspace = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
-            if workspace == active:
-                current = key
             if workspace == active or (workspace in live_names and backend.scope_is_open(session, scope)):
-                opened.add(key)
                 states = activity.get(key, set())
                 if "idle" in states and "working" not in states:
                     ready.add(key)
-        self.attention_stack.update(self.loaded_agent_completions, ready, opened, current)
-        if self.attention_stack.state() != previous:
-            self.save_attention_stack()
-
-    def save_attention_stack(self):
-        backend.write_json_atomic(backend.RUNTIME_ROOT / "attention-stack.json", {
-            "hyprlandInstance": backend.HYPRLAND_INSTANCE,
-            "stack": self.attention_stack.state(),
-        })
+        self.attention_stack.update(self.loaded_agent_completions, ready)
 
     def poll_activity(self):
         try:
@@ -957,7 +936,7 @@ class PickerApplication(Adw.Application):
         return self.jump_next_attention(direction=-1)
 
     def jump_next_attention(self, direction=1):
-        """Super+n consumes newest ready result; Shift+n retains reverse cycling."""
+        """Super+n opens newest waiting scope elsewhere; Shift+n reverse-cycles."""
         if self.destructive_action_pending:
             return GLib.SOURCE_CONTINUE
         try:
@@ -968,7 +947,11 @@ class PickerApplication(Adw.Application):
             self.agent_activity = self.load_agent_activity()
             if direction == 1:
                 self.refresh_attention_stack(self.agent_activity)
-                newest = self.attention_stack.newest()
+                current_key = next((self.context_key(project, stream)
+                                    for project, stream in self.context_scope_targets
+                                    if (backend.stream_workspace_name(project, stream) if stream
+                                        else backend.workspace_name(project)) == self.current_workspace), None)
+                newest = self.attention_stack.newest(exclude=current_key)
                 scopes = [
                     backend.stream_scope(project, stream) if stream else backend.project_scope(project)
                     for project, stream in self.context_scope_targets
@@ -990,16 +973,13 @@ class PickerApplication(Adw.Application):
                 result = backend.run([backend.HYPRCTL, "dispatch", "workspace", f"name:{workspace}"])
                 if result.returncode != 0:
                     raise RuntimeError("Could not switch to the green-dot workspace")
-                if direction == 1:
-                    self.attention_stack.consume(newest)
-                    self.save_attention_stack()
                 self.selected_scope = scope
                 self.expanded_project_ids.add(scope["projectId"])
                 self.save_picker_state()
                 self.dismiss_window()
                 self.show_workspace_label(workspace)
                 return GLib.SOURCE_CONTINUE
-            backend.notify_warning("No unvisited ready chats" if direction == 1 else "No open workspace has a settled agent")
+            backend.notify_warning("No other waiting chats" if direction == 1 else "No open workspace has a settled agent")
         except Exception as error:
             backend.notify_error(str(error))
         return GLib.SOURCE_CONTINUE

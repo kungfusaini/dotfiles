@@ -13,75 +13,71 @@ def token(stamp, pid=1):
 
 
 class AttentionStackTests(unittest.TestCase):
-    def test_newest_first_consumes_once_and_replies_requeue(self):
+    def test_newest_waiting_elsewhere_visits_do_not_consume(self):
         stack = AttentionStack()
         a, b, c = ("p", "a"), ("p", "b"), ("p", "c")
         completions = {a: {token(200)}, b: {token(100)}, c: {token(300)}}
-        stack.update(completions, set(completions), set(completions))
-        for expected in (c, a, b):
-            self.assertEqual(stack.newest(), expected)
-            stack.consume(expected)
-            stack.update(completions, set(completions), set(completions))
-        self.assertIsNone(stack.newest())
-        completions[b] = {token(400)}
-        stack.update(completions, set(completions), set(completions))
+        stack.update(completions, set(completions))
+        self.assertEqual(stack.newest(), c)
+        self.assertEqual(stack.newest(exclude=c), a)
+        self.assertEqual(stack.newest(exclude=a), c)  # C remains waiting after visit.
+        stack.update(completions, set(completions))
+        self.assertEqual(stack.newest(exclude=c), a)
+        self.assertEqual(set(stack.pending), {a, b, c})
+
+    def test_sending_message_removes_working_scope_and_reply_returns_it(self):
+        stack = AttentionStack()
+        a, b = ("p", None), ("p", "b")
+        completions = {a: {token(100)}, b: {token(200)}}
+        stack.update(completions, {a, b})
+        stack.update(completions, {a})  # User sends a message to B: working.
+        self.assertEqual(stack.newest(), a)
+        self.assertNotIn(b, stack.pending)
+        completions[b] = {token(300)}
+        stack.update(completions, {a, b})
         self.assertEqual(stack.newest(), b)
 
-    def test_current_and_manual_visits_consume_and_restart_preserves(self):
+    def test_closed_dead_and_single_current_scope(self):
+        a = ("p", None)
+        stack = AttentionStack()
+        stack.update({a: {token(100)}}, {a})
+        self.assertIsNone(stack.newest(exclude=a))
+        self.assertEqual(stack.newest(), a)
+        stack.update({}, set())
+        self.assertIsNone(stack.newest())
+
+    def test_replacement_rebuilds_without_visited_state(self):
         a, b = ("p", None), ("p", "b")
         completions = {a: {token(100)}, b: {token(200)}}
         stack = AttentionStack()
-        stack.update(completions, {a, b}, {a, b}, b)
-        stack = AttentionStack(stack.state())
-        stack.update(completions, {a, b}, {a, b})
-        self.assertEqual(stack.newest(), a)
-        stack.update(completions, {a, b}, {a, b}, a)
-        self.assertIsNone(stack.newest())
+        stack.update(completions, {a, b})
+        stack.newest(exclude=b)
+        replacement = AttentionStack()
+        replacement.update(completions, {a, b})
+        self.assertEqual(stack.pending, replacement.pending)
+        self.assertEqual(replacement.newest(), b)
 
-    def test_working_closed_and_dead_entries_removed(self):
-        a = ("p", None)
-        completions = {a: {token(100)}}
-        stack = AttentionStack()
-        stack.update(completions, {a}, {a})
-        stack.update(completions, set(), {a})
-        self.assertIsNone(stack.newest())
-        stack.update(completions, {a}, {a})
-        self.assertIsNone(stack.newest())  # No new reply.
-        stack.update({a: {token(200)}}, set(), {a})
-        stack.update({a: {token(200)}}, {a}, {a})
-        self.assertEqual(stack.newest(), a)  # Completion while another agent worked.
-        stack.update({a: {token(200)}}, set(), set())
-        stack.update({a: {token(200)}}, {a}, {a})
-        self.assertIsNone(stack.newest())
-        stack.update({a: {token(300)}}, {a}, {a})
-        stack.update({}, set(), set())
-        self.assertIsNone(stack.newest())
-        self.assertEqual(stack.seen, set())
-
-    def test_multi_agent_fast_completions_and_heartbeat_do_not_reorder(self):
-        a, b = ("p", None), ("p", "b")
+    def test_legacy_waiting_agents_and_heartbeat_order(self):
+        a, b, c = ("p", None), ("p", "b"), ("p", "c")
         completions = {a: {token(100), token(300, 2)}, b: {token(200)}}
         stack = AttentionStack()
-        stack.update(completions, {a, b}, {a, b})
+        stack.update(completions, {a, b, c})
         self.assertEqual(stack.newest(), a)
-        stack.consume(a)
-        completions[a] = {token(100), token(400, 2)}
-        stack.update(completions, {a, b}, {a, b})
-        self.assertEqual(stack.newest(), a)
-        state = stack.state()
-        stack.update(completions, {a, b}, {a, b})
-        self.assertEqual(stack.state(), state)
+        self.assertEqual(stack.newest(exclude=a), b)
+        self.assertIn(c, stack.pending)  # Waiting without a completion token.
+        previous = dict(stack.pending)
+        stack.update(completions, {a, b, c})
+        self.assertEqual(stack.pending, previous)
+        stack.update({}, {c})
+        self.assertEqual(stack.newest(), c)
 
-    def test_bad_state_and_ties_are_safe(self):
-        for state in (None, [], {"seen": [[]], "pending": []},
-                      {"seen": [], "pending": [[[], 1]]},
-                      {"seen": [[{}, 1, 1, "x"]], "pending": []}):
-            self.assertIsNone(AttentionStack(state).newest())
+    def test_malformed_tokens_and_ties_are_safe(self):
+        for value in ((), (1, 2, 3, None), (1, 2, 3, "bad")):
+            self.assertEqual(AttentionStack.completion_time(value), 0)
         stack = AttentionStack()
         completions = {("p", None): {token(100)}, ("p", "a"): {token(100, 2)}}
-        stack.update(completions, set(completions), set(completions))
+        stack.update(completions, set(completions))
         self.assertEqual(stack.newest(), ("p", "a"))
-        self.assertEqual(AttentionStack(stack.state()).state(), stack.state())
 
 
 if __name__ == "__main__":
