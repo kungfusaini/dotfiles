@@ -37,6 +37,50 @@ class PickerGuiSourceTests(unittest.TestCase):
         app.notify_settled_scopes = lambda activity: namespace["notify_settled_scopes"](app, activity)
         return app, backend, namespace
 
+    def test_attention_stack_refresh_uses_live_workspaces_and_persists_visits(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("attention_stack", ROOT / "lib/attention_stack.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        tree = ast.parse(GUI_SOURCE.read_text())
+        picker = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "PickerApplication")
+        methods = [copy.deepcopy(node) for node in picker.body if isinstance(node, ast.FunctionDef)
+                   and node.name in {"refresh_attention_stack", "save_attention_stack"}]
+        app, backend, _ = self.completion_notifier()
+        backend.RUNTIME_ROOT = Path("/isolated")
+        backend.HYPRLAND_INSTANCE = "test-instance"
+        saved = {}
+        backend.read_json = lambda *_: saved.copy()
+        backend.write_json_atomic = lambda path, value: saved.update(value)
+        namespace = {"backend": backend, "AttentionStack": module.AttentionStack}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=methods, type_ignores=[])), GUI_SOURCE, "exec"), namespace)
+        app.attention_stack = None
+        app.save_attention_stack = lambda: namespace["save_attention_stack"](app)
+        refresh = lambda activity: namespace["refresh_attention_stack"](app, activity)
+        a, b = ("p", None), ("p", "s")
+        app.loaded_agent_completions = {a: {(1, "s", "session", "100:1")}, b: {(2, "s", "session", "200:1")}}
+        activity = {a: {"idle"}, b: {"idle"}}
+        refresh(activity)
+        self.assertEqual(app.attention_stack.newest(), b)
+        backend.active_workspace_name = lambda: "Alpha · Surface"
+        refresh(activity)
+        self.assertEqual(app.attention_stack.newest(), a)
+        app.attention_stack = None  # Daemon replacement restores consumed state.
+        backend.active_workspace_name = lambda: "Elsewhere"
+        refresh(activity)
+        self.assertEqual(app.attention_stack.newest(), a)
+        activity[a].add("working")
+        refresh(activity)
+        self.assertIsNone(app.attention_stack.newest())
+        app.loaded_agent_completions[a] = {(1, "s", "session", "300:1")}
+        activity[a] = {"idle"}
+        backend.hypr_json = lambda _: []  # Stale session alone is not open.
+        refresh(activity)
+        self.assertIsNone(app.attention_stack.newest())
+        backend.hypr_json = lambda _: [{"name": "Alpha"}]
+        refresh(activity)
+        self.assertIsNone(app.attention_stack.newest())  # Reopening cannot replay it.
+
     def test_green_completion_alerts_plain_finish_once_and_waits_for_scope(self):
         app, backend, _ = self.completion_notifier()
         main, stream = ("p", None), ("p", "s")
@@ -94,6 +138,7 @@ class PickerGuiSourceTests(unittest.TestCase):
         app.stack = mock.Mock()
         app.load_agent_activity = lambda: current
         app.notify_settled_scopes = mock.Mock()
+        app.refresh_attention_stack = mock.Mock()
         backend.load_registry = lambda: {"projects": []}
         self.assertTrue(namespace["poll_activity"](app))
         app.notify_settled_scopes.assert_called_once_with(current)
@@ -578,9 +623,11 @@ class PickerGuiSourceTests(unittest.TestCase):
         )
         app.scope_requires_attention = lambda *args: namespace["scope_requires_attention"](app, *args)
         app.attention_scopes = lambda: namespace["attention_scopes"](app)
-        for active, expected in [("a", "a/mixed"), ("a/working", "a/mixed"),
-                                 ("a/mixed", "a/settled"), ("a/settled", "b"),
-                                 ("b", "a"), ("unmanaged", "a")]:
+        app.attention_stack = mock.Mock()
+        app.refresh_attention_stack = mock.Mock()
+        app.save_attention_stack = mock.Mock()
+        for active, expected in [("a", "b"), ("a/working", "b"), ("unmanaged", "b")]:
+            app.attention_stack.newest.return_value = ("b", None)
             with self.subTest(active=active):
                 backend.active_workspace_name.return_value = active
                 self.assertTrue(namespace["jump_next_attention"](app))
@@ -620,6 +667,8 @@ class PickerGuiSourceTests(unittest.TestCase):
         backend.notify_warning.assert_called_once()
         # A dispatch failure must not persist or dismiss anything.
         activity[("a", None)] = {"idle"}
+        app.attention_stack.newest.return_value = ("a", None)
+        app.attention_stack.consume.reset_mock()
         backend.run.return_value.returncode = 1
         app.save_picker_state.reset_mock()
         app.dismiss_window.reset_mock()
@@ -628,6 +677,13 @@ class PickerGuiSourceTests(unittest.TestCase):
         app.dismiss_window.assert_not_called()
         app.show_workspace_label.assert_not_called()
         backend.notify_error.assert_called_once()
+        app.attention_stack.consume.assert_not_called()
+        # Exhausted LIFO does not wrap to previously visited green workspaces.
+        app.attention_stack.newest.return_value = None
+        backend.run.reset_mock()
+        namespace["jump_next_attention"](app)
+        backend.run.assert_not_called()
+        backend.notify_warning.assert_called_with("No unvisited ready chats")
         backend.run.reset_mock()
         app.destructive_action_pending = True
         namespace["jump_next_attention"](app)

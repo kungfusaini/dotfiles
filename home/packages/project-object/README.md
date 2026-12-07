@@ -36,8 +36,8 @@ Global shortcuts:
 
 - `Super+P` — toggle the project picker
 - `Super+X` — from an active project or stream workspace, open the picker’s safe close confirmation for that workspace
-- `Super+n` — jump directly to the next open project or stream with a settled live agent and no working agents (the same green-dot targets as picker `n`), wrapping from the active workspace without showing the picker; notify when none qualify. No Shift required. Visiting does not clear agent state or worklog attention.
-- `Super+Shift+n` — jump backward through the same green-dot targets, wrapping at the start; outside a managed workspace, start at the last qualifying target.
+- `Super+n` — open the newest unvisited ready result without showing the picker (LIFO, by completion time rather than picker order). A result qualifies only in an open project/stream workspace with an idle live agent and no working agents. A successful jump consumes its entry; ordinary workspace visits also consume entries on the one-second activity poll. New replies return the workspace to the top, with one pending entry per workspace. Working, closed and dead scopes leave the stack; there is no wrap to visited results or aging priority for older work. Empty stacks notify “No unvisited ready chats”. Stack and consumption survive picker replacement within the compositor session. Existing live completions seed the stack on first use. This does not clear agent state, green dots or worklog attention.
+- `Super+Shift+n` — retain the existing reverse cycling through settled-agent workspace targets, wrapping at the start; outside a managed workspace, start at the last qualifying target. This is not stack undo. Picker `n` likewise retains its selection-only cycling behavior.
 
 Both shortcuts show a transient top-centre **Project · Stream** label (just **Project** for the main workspace) for 1.5 seconds after a successful jump. Rapid cycling replaces the label, without notification history or focus changes. This reuses the installed libnotify/Mako service; ordinary notification styling remains unchanged. Navigation labels stay visible during Do Not Disturb; ordinary notifications remain silenced.
 
