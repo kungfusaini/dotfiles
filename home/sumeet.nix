@@ -194,6 +194,11 @@ in
         projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
         streamId = "ac70918f-7624-4484-99ec-88c34f9aaeee";
         port = 16521;
+      } {
+        # Elijah: Model Gateway document follow-up only; preserve legacy records.
+        projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
+        streamId = "514734ac-971f-4bca-a1ca-dab1b01da194";
+        port = 16522;
       }];
     };
   };
