@@ -3,6 +3,7 @@
 let
   modelDiscovery = pkgs.callPackage ../packages/pi-model-discovery { };
   browserAutomation = pkgs.callPackage ../packages/pi-browser { };
+  arenaCli = pkgs.callPackage ../packages/arena-cli { };
   privateChat = pkgs.callPackage ../packages/pi-private {
     pi = lib.findFirst (p: (p.pname or "") == "pi-coding-agent")
       (throw "pi-private requires the host's Pi package") osConfig.users.users.sumeet.packages;
@@ -40,7 +41,7 @@ let
   };
 in
 {
-  home.packages = [ modelDiscovery browserAutomation privateChat emojiNormalizer pkgs.python3 pkgs.curl ];
+  home.packages = [ modelDiscovery browserAutomation arenaCli privateChat emojiNormalizer pkgs.python3 pkgs.curl ];
 
   systemd.user.services.pi-model-discovery = {
     Unit.Description = "Check the authenticated Codex model catalog without invoking models";
@@ -119,6 +120,7 @@ in
   xdg.configFile."pi/agent/skills/nanogpt/SKILL.md".source = ../config/pi/skills/nanogpt/SKILL.md;
   xdg.configFile."pi/agent/skills/workstream/SKILL.md".source = ../config/pi/skills/workstream/SKILL.md;
   xdg.configFile."pi/agent/skills/browser/SKILL.md".source = ../config/pi/skills/browser/SKILL.md;
+  xdg.configFile."pi/agent/skills/arena/SKILL.md".source = ../config/pi/skills/arena/SKILL.md;
   xdg.configFile."pi/agent/skills/command-center-roundup/SKILL.md".source = ../config/pi/skills/command-center-roundup/SKILL.md;
   xdg.configFile."pi/agent/skills/gemini-share-capture/SKILL.md" = {
     source = ../config/pi/skills/gemini-share-capture/SKILL.md;
