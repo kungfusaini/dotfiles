@@ -11,6 +11,7 @@ let
   modelModePolicy = builtins.fromJSON (builtins.readFile ../config/pi/model-modes.json);
   defaultModelMode = builtins.head (builtins.filter (mode: mode.id == modelModePolicy.default) modelModePolicy.modes);
 
+  musicLoopPython = pkgs.python3.withPackages (ps: [ ps.numpy ]);
   emojiPython = pkgs.python3.withPackages (ps: [ ps.pillow ]);
   emojiNormalizer = pkgs.writeShellApplication {
     name = "pi-normalize-emoji";
@@ -120,6 +121,13 @@ in
   xdg.configFile."pi/agent/skills/nanogpt/SKILL.md".source = ../config/pi/skills/nanogpt/SKILL.md;
   xdg.configFile."pi/agent/skills/workstream/SKILL.md".source = ../config/pi/skills/workstream/SKILL.md;
   xdg.configFile."pi/agent/skills/browser/SKILL.md".source = ../config/pi/skills/browser/SKILL.md;
+  xdg.configFile."pi/agent/skills/music-loop-extraction/SKILL.md".source = ../config/pi/skills/music-loop-extraction/SKILL.md;
+  xdg.configFile."pi/agent/skills/music-loop-extraction/scripts/loop_pcm.py".source = ../config/pi/skills/music-loop-extraction/scripts/loop_pcm.py;
+  xdg.configFile."pi/agent/skills/music-loop-extraction/references/workflow.md".source = ../config/pi/skills/music-loop-extraction/references/workflow.md;
+  xdg.configFile."pi/agent/skills/music-loop-extraction/references/tools.md".text = builtins.replaceStrings
+    [ "@python@" "@ffmpeg@" "@aubio@" ]
+    [ "${musicLoopPython}" "${lib.getBin pkgs.ffmpeg}" "${lib.getBin pkgs.aubio}" ]
+    (builtins.readFile ../config/pi/skills/music-loop-extraction/references/tools.md.in);
   xdg.configFile."pi/agent/skills/arena/SKILL.md".source = ../config/pi/skills/arena/SKILL.md;
   xdg.configFile."pi/agent/skills/command-center-roundup/SKILL.md".source = ../config/pi/skills/command-center-roundup/SKILL.md;
   xdg.configFile."pi/agent/skills/gemini-share-capture/SKILL.md" = {

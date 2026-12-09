@@ -1,0 +1,94 @@
+# Deployed tools and exact edits
+
+These are declaratively pinned tool paths, not runtime dependencies on a checkout.
+Use the deployed skill's absolute directory for `SKILL_DIR` below.
+
+```sh
+PYTHON='@python@/bin/python3'
+FFMPEG='@ffmpeg@/bin/ffmpeg'
+FFPROBE='@ffmpeg@/bin/ffprobe'
+FFPLAY='@ffmpeg@/bin/ffplay'
+AUBIOTRACK='@aubio@/bin/aubiotrack'
+AUBIOONSET='@aubio@/bin/aubioonset'
+```
+
+The Python includes NumPy for bounded spectral/pitch-context analysis. Prefer
+existing aubio onset/beat detection first; do not invent another orchestrator.
+No tool identifies a human-intended phrase beginning reliably on its own.
+
+## Decode and analyse
+
+After scope approval, create a new scratch directory under XDG cache. Establish
+sample rate/channels with FFprobe. Decode from source time zero and record the
+exact command, source SHA256 and decoded WAV SHA256 beside the evidence. A WAV
+with no original-source hash/offset/command is not enough provenance. Verify a
+fresh decode byte-for-byte if reusing an older analysis WAV.
+
+```sh
+"$FFPROBE" -v error -show_entries format=duration:stream=sample_rate,channels -of json "$SOURCE"
+# Example only: 30s, 48kHz stereo. Resampling/channel conversion must be recorded;
+# preserve the original rate/layout when practical. Never overwrite existing output.
+"$FFMPEG" -v error -i "$SOURCE" -t 30 -ar 48000 -ac 2 -c:a pcm_s16le -n "$WORK/source.wav"
+"$AUBIOTRACK" -i "$WORK/source.wav" -r 48000 > "$WORK/beats.txt"
+"$AUBIOONSET" -i "$WORK/source.wav" -r 48000 -O specflux -t .3 -M .12 > "$WORK/onsets.txt"
+```
+
+Choose times as hypotheses from audio context, not aubio's first returned beat.
+Convert seconds to frames with `round(seconds * sample_rate)` and record both.
+For a nonzero analysis excerpt offset, add it when reporting original-source
+bounds; never confuse excerpt-relative time with source time.
+
+## PCM helpers
+
+Input must be mono/stereo PCM16 WAV, consistent rate/channel layout throughout.
+These helpers do not resample, change tempo or identify music. Existing output
+directories are refused; inputs are hashed unchanged, PCM is read back, previews
+are finite and checks are bounded. Default extraction adds **no fades**. If a
+fade is justified, specify it (usually 1–3ms); it affects both loop endpoints.
+
+```sh
+"$PYTHON" "$SKILL_DIR/scripts/loop_pcm.py" --help
+"$PYTHON" "$SKILL_DIR/scripts/loop_pcm.py" extract "$WORK/source.wav" "$NEW_VARIANT" \
+  --start-frame "$START_FRAME" --end-frame "$END_FRAME" --fade-ms 3 --repeats 3
+# Exact rotation of an accepted loop; preserve it and select a new variant directory.
+"$PYTHON" "$SKILL_DIR/scripts/loop_pcm.py" rotate "$ACCEPTED_LOOP" "$NEW_ALIGNED_VARIANT" \
+  --frames "$ROTATION_FRAMES" --repeats 3
+# Original intro once, then the accepted phrase-aligned loop. Its first 100ms
+# must match the decoded source at ENTRY_FRAME exactly, or this fails closed.
+"$PYTHON" "$SKILL_DIR/scripts/loop_pcm.py" intro "$WORK/source.wav" "$NEW_INTRO_VARIANT" \
+  --loop "$ACCEPTED_ALIGNED_LOOP" --entry-frame "$ENTRY_FRAME" --repeats 3
+```
+
+Each directory contains `loop.wav`, `preview.wav` and `provenance.json`. For
+`intro`, **preview.wav** contains intro+cycles; `loop.wav` stays the accepted
+loop-only PCM. The manifest gives `loop_start_frame` and `loop_end_frame` for the
+first cycle. A WAV alone does not cause a DAW/player to loop automatically.
+
+Record the original-source decode provenance and musical acceptance separately
+alongside this low-level manifest. Update acceptance only from user feedback;
+never rename a rejected candidate to “accepted.”
+
+## Audition
+
+With permission for audible playback, use headless FFplay in the foreground:
+
+```sh
+"$FFPLAY" -nodisp -autoexit -loglevel warning -t 20 "$NEW_VARIANT/preview.wav"
+# If needed: original reference, labelled one-second pause, candidate.
+"$FFPLAY" -nodisp -autoexit -loglevel warning -t 3.7 "$SOURCE"
+sleep 1
+"$FFPLAY" -nodisp -autoexit -loglevel warning -t 12 "$NEW_VARIANT/preview.wav"
+```
+
+Do not open a GUI, steal focus, play unexpectedly or background sound. A
+cancelled/aborted command is not a completed audition. Reuse the same file on
+replay and ask one musical question, not for the user to operate the DAW.
+
+## Limitations
+
+A mono/stereo PCM16 format is a bounded convenience, not the archival format for
+all production. Keep original high-resolution/float media; seek an appropriate
+existing tool for other formats rather than silently down-converting a project.
+A fade, stretch, rounding step or different decode may prevent exact intro
+matching. Diagnose that mismatch and obtain approval for any new processing;
+do not weaken the helper's check or choose a broad crossfade to hide it.
