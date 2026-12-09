@@ -140,7 +140,7 @@ in
         (bind "SUPER + bracketright" "hl.dsp.group.next()" { })
         (bind "SUPER + bracketleft" "hl.dsp.group.prev()" { })
         (bind "SUPER + SHIFT + G" ''hl.dsp.group.lock_active({action="toggle"})'' { })
-        (exec "SUPER + E" "arcane-authoring")
+        (exec "SUPER + E" "codex-picker")
         (bind "SUPER + F" "hl.dsp.window.fullscreen()" { })
         (bind "SUPER + V" ''hl.dsp.window.float({action="toggle"})'' { })
         (exec "SUPER + SPACE" "wofi --show drun")
@@ -184,10 +184,10 @@ in
         (titleRule "^Display Layout$" { float = true; })
         (titleRule "^Display Layout$" { center = true; })
         (titleRule "^Display Layout$" { size = "760 560"; })
-        (classRule "^(dev.project_object.Picker|project-picker)$" { float = true; })
-        (classRule "^(dev.project_object.Picker|project-picker)$" { center = true; })
-        (classRule "^(dev.project_object.Picker|project-picker)$" { size = "760 570"; })
-        (classRule "^(dev.project_object.Picker|project-picker)$" { pin = true; })
+        (classRule "^(dev.project_object.Picker|dev.project_object.CodexPicker|project-picker)$" { float = true; })
+        (classRule "^(dev.project_object.Picker|dev.project_object.CodexPicker|project-picker)$" { center = true; })
+        (classRule "^(dev.project_object.Picker|dev.project_object.CodexPicker|project-picker)$" { size = "760 570"; })
+        (classRule "^(dev.project_object.Picker|dev.project_object.CodexPicker|project-picker)$" { pin = true; })
         { match.modal = true; float = true; }
         { match.modal = true; center = true; }
         (classRule ".*" { suppress_event = "maximize"; })
