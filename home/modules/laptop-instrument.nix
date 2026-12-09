@@ -1,6 +1,8 @@
 { config, lib, pkgs, ... }:
 
 let
+  decentSampler = pkgs.callPackage ../packages/decent-sampler { };
+
   guide = pkgs.runCommand "laptop-keyboard-guide" {
     nativeBuildInputs = [ pkgs.python3 pkgs.resvg ];
   } ''
@@ -32,7 +34,7 @@ let
   };
 in
 {
-  home.packages = [ ardourPipewire pkgs.vmpk guideLauncher pkgs.surge-xt pkgs.x42-plugins ];
+  home.packages = [ ardourPipewire pkgs.vmpk guideLauncher pkgs.surge-xt pkgs.x42-plugins decentSampler ];
 
   # Ardour also scans this standard location when its existing desktop session
   # has not inherited a new LV2_PATH. Includes x42's Instrument Tuner.
@@ -45,6 +47,8 @@ in
   # independently of a running desktop's inherited plugin-search environment.
   home.file.".vst3/Surge XT.vst3".source =
     "${pkgs.surge-xt}/lib/vst3/Surge XT.vst3";
+  home.file.".vst3/DecentSampler.vst3".source =
+    "${decentSampler}/lib/vst3/DecentSampler.vst3";
 
   xdg.desktopEntries.laptop-keyboard-guide = {
     name = "Laptop Keyboard Guide";
