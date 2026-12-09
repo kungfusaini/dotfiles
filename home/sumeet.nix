@@ -199,6 +199,11 @@ in
         projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
         streamId = "514734ac-971f-4bca-a1ca-dab1b01da194";
         port = 16522;
+      } {
+        # Elijah: Software Factory workflow spec only; preserve legacy records.
+        projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
+        streamId = "5c61623c-40cc-4b9b-9bf3-63ac0f657971";
+        port = 16523;
       }];
     };
   };
