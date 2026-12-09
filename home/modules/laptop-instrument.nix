@@ -32,7 +32,14 @@ let
   };
 in
 {
-  home.packages = [ ardourPipewire pkgs.vmpk guideLauncher pkgs.surge-xt ];
+  home.packages = [ ardourPipewire pkgs.vmpk guideLauncher pkgs.surge-xt pkgs.x42-plugins ];
+
+  # Ardour also scans this standard location when its existing desktop session
+  # has not inherited a new LV2_PATH. Includes x42's Instrument Tuner.
+  home.file.".lv2" = {
+    source = "${pkgs.x42-plugins}/lib/lv2";
+    recursive = true;
+  };
 
   # Make the native VST3 discoverable at its standard per-user location,
   # independently of a running desktop's inherited plugin-search environment.
