@@ -1,6 +1,7 @@
 { config, lib, pkgs, ... }:
 
 let
+  sampleTune = pkgs.callPackage ../packages/ardour-sample-tune { };
   decentSampler = pkgs.callPackage ../packages/decent-sampler { };
 
   guide = pkgs.runCommand "laptop-keyboard-guide" {
@@ -42,6 +43,9 @@ in
     source = "${pkgs.x42-plugins}/lib/lv2";
     recursive = true;
   };
+
+  xdg.configFile."ardour9/scripts/analyse_and_tune.lua".source =
+    "${sampleTune}/share/ardour/scripts/analyse_and_tune.lua";
 
   # Make the native VST3 discoverable at its standard per-user location,
   # independently of a running desktop's inherited plugin-search environment.
