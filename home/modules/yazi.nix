@@ -1,4 +1,4 @@
-{ ... }:
+{ pkgs, ... }:
 
 {
   programs.bash.enable = true;
@@ -17,6 +17,15 @@
         }
       ];
     };
+    # Yazi's media rules use "play"; use the installed player instead of mpv.
+    settings.opener.play = [
+      {
+        run = ''${pkgs.vlc}/bin/vlc -- "$@"'';
+        orphan = true;
+        desc = "Play in VLC";
+        for = "unix";
+      }
+    ];
     plugins.mount = ../config/yazi/plugins/mount.yazi;
   };
 }
