@@ -219,9 +219,56 @@ def probe_zapzap(clients, deadline=None):
         return Sample(source="ZapZap badge snapshot unavailable")
 
 
+def teams_tooltip(value, now, owner):
+    # Patched native tooltip publishes (0) only after an explicit count update.
+    # The constructor's plain title remains unknown, not a guessed zero.
+    match = re.fullmatch(r"Microsoft Teams \((0|[1-9][0-9]{0,3})\)", value)
+    if match:
+        count = int(match[1])
+        return Sample(count, count > 0, "Teams native tray tooltip", now, owner)
+    return Sample(source="Teams native tray has no explicit numeric badge")
+
+
+def probe_teams(clients, now, deadline=None):
+    current = owners(clients, "teams")
+    if not current:
+        return Sample(source="Teams has no verifiable mapped window")
+    items = bus_property("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                         "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems", deadline)
+    found = []
+    for item in items if isinstance(items, list) else []:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        if not isinstance(item, str) or "/" not in item:
+            continue
+        service, tail = item.split("/", 1)
+        if not re.fullmatch(r":\d+\.\d+", service):
+            continue
+        owner = process_identity(sender_pid(service, deadline))
+        if owner is None or owner not in current:
+            continue
+        path = "/" + tail
+        app_id = bus_property(service, path, "org.kde.StatusNotifierItem", "Id", deadline)
+        if not isinstance(app_id, str) or not re.fullmatch(r"teams-for-linux_status_icon_[1-9][0-9]{0,8}", app_id):
+            continue
+        # Count verified candidates even if their tooltip fails: a readable
+        # item plus an unreadable duplicate is still an ambiguous provider set.
+        found.append(Sample(source="Teams native tray has no explicit numeric badge"))
+        tip = bus_property(service, path, "org.kde.StatusNotifierItem", "ToolTip", deadline)
+        observed_at = time.monotonic()
+        if isinstance(tip, list) and len(tip) == 4:
+            parsed = [teams_tooltip(text, observed_at, owner) for text in tip[2:] if isinstance(text, str)]
+            known = [sample for sample in parsed if sample.attention is not None]
+            if known and len({sample.count for sample in known}) == 1:
+                found[-1] = known[0]
+    if len(found) == 1:
+        return found[0]
+    return Sample(source="Teams native numeric badge unavailable or ambiguous")
+
+
 def probe(clients, now, deadline=None):
     result = {"slack": probe_slack(clients, now, deadline),
-              "teams": Sample(source="Waiting for a verified Teams badge event")}
+              "teams": probe_teams(clients, now, deadline)}
     native = probe_zapzap(clients, deadline)
     if native is not None:
         result["whatsapp"] = native
@@ -293,6 +340,7 @@ def watch(seconds, ttl):
     selector.register(monitor.stdout, selectors.EVENT_READ)
     end = time.monotonic() + seconds
     teams = Sample(source="No verified Teams badge event observed")
+    latest_by_owner = {}
     buffer = b""
     dropping = False
     try:
@@ -302,11 +350,23 @@ def watch(seconds, ttl):
             samples = probe(clients, time.monotonic(), end)
             if time.monotonic() >= end:
                 break
-            if teams.owner is not None and teams.owner not in owners(clients, "teams"):
+            live_owners = owners(clients, "teams")
+            # A transient compositor query failure must not forget which old
+            # events were superseded. Retain the watermark for the PID lifetime.
+            latest_by_owner = {owner: at for owner, at in latest_by_owner.items()
+                               if process_identity(owner[0]) == owner}
+            if teams.owner is not None and teams.owner not in live_owners:
                 teams = Sample(source="Teams badge owner unavailable")
-            samples["teams"] = teams
+            native = samples["teams"]
+            if native.attention is not None and native.owner is not None:
+                latest_by_owner[native.owner] = max(native.at, latest_by_owner.get(native.owner, -1))
+                if teams.owner == native.owner and teams.at < native.at:
+                    teams = Sample(source="Teams event superseded by newer native snapshot")
+            if native.attention is None:
+                samples["teams"] = teams
             if monitor.poll() is not None:
-                samples["teams"] = Sample(source="Badge subscription unavailable")
+                # A failed event subscription cannot invalidate an independent
+                # current native snapshot. Stop watching, but keep its evidence.
                 emit(samples, ttl)
                 return 1
             emit(samples, ttl)
@@ -325,9 +385,13 @@ def watch(seconds, ttl):
                     try:
                         sample = accept_teams(json.loads(line), clients, time.monotonic(), end)
                         if sample is not None:
+                            if sample.at < latest_by_owner.get(sample.owner, -1):
+                                continue  # Never retain a rejected old event as fallback.
+                            latest_by_owner[sample.owner] = sample.at
                             teams = sample
-                            samples["teams"] = teams
-                            emit(samples, ttl)
+                            if samples["teams"].attention is None or sample.at >= samples["teams"].at:
+                                samples["teams"] = teams
+                                emit(samples, ttl)
                     except (TypeError, ValueError, UnicodeError):
                         pass
                 if len(buffer) > 65536:

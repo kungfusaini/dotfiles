@@ -3,6 +3,8 @@
 let
   wshowkeysCommand = "wshowkeys -a bottom -F 'Sans Bold 42' -b '#000000DD' -f '#ecd29cff' -s '#B5B520ff' -l 1600 -t 500";
 
+  teamsAttention = pkgs.callPackage ../../../../home/packages/chat-attention/teams-package.nix { };
+
   # Slack's native Wayland huddle preview renders badly under Hyprland, while
   # plain XWayland is blurry at 1.25 fractional scaling. This combo gives the
   # huddle card correct rendering and keeps the UI sharp.
@@ -59,7 +61,7 @@ in
     uwsm
     kitty
     slackX11
-    teams-for-linux
+    teamsAttention
     (thunderbird.override {
       # Home Manager owns the mail associations; do not prompt on each launch.
       extraPrefs = ''

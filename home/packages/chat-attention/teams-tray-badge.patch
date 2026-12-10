@@ -1,0 +1,15 @@
+diff --git a/app/menus/tray.js b/app/menus/tray.js
+--- a/app/menus/tray.js
++++ b/app/menus/tray.js
+@@ -65,7 +65,10 @@ class ApplicationTray {
+       this.window.flashFrame(flash);
+ 
+       const baseTitle = this.config.appTitle;
+-      const tooltip = count > 0 ? `${baseTitle} (${count})` : baseTitle;
++      // Startup/legacy updates retain the generic title (unknown). Only an
++      // explicit native count can publish a number, including a clear-to-zero.
++      const countKnown = Number.isInteger(count) && count >= 0 && count <= 9999;
++      const tooltip = countKnown ? `${baseTitle} (${count})` : baseTitle;
+       this.tray.setToolTip(tooltip);
+     }
+   }

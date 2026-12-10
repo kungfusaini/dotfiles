@@ -93,11 +93,11 @@ can clear a previously observed badge; **this is an app badge value, not proof
 of login, server connectivity or phone-read synchronization**. No heartbeat
 pretends to refresh unchanged data; old observations still expire conservatively.
 
-The hook is not yet deployed and the running app has not been restarted. With
-an unmodified app, the existing exact `WhatsApp (*)` marker remains a dot-only
-fallback. Plain `WhatsApp`, a login/offline title or no window is not assumed
-zero. Enabling the hook in the live app and native read/phone checks require
-coordinated approval.
+The managed hook loads at ZapZap startup; deployment does not hot-patch a
+running app. Current activation evidence belongs in the scoped working records.
+With an unmodified app, the existing exact `WhatsApp (*)` marker remains a
+dot-only fallback. Plain `WhatsApp`, a login/offline title or no window is not
+assumed zero. Native read/phone checks require coordinated approval.
 
 ### Slack 4.49.89
 
@@ -122,7 +122,23 @@ double-counted. No Slack bundle patch, credentials or app setting changes.
 
 ### Teams for Linux 2.22.0
 
-A narrow session-bus match accepts only
+`teams-package.nix` applies the small `teams-tray-badge.patch` through the
+upstream Nix package's source patch mechanism. No Electron upgrade, user config,
+account API, new service or message access. The only change is the native tray
+tooltip: a validated numeric update publishes `Microsoft Teams (N)`, **including
+`(0)`**. Constructor/legacy/invalid updates keep the generic title, which remains
+unknown. The native icon, flash and other actions are unchanged.
+
+The reader accepts only the exact default tooltip grammar and the observed
+bounded `teams-for-linux_status_icon_N` ID, after matching the bus process to a
+mapped Teams window with PID/start identity. A current tray snapshot can supply
+a count even if the observer missed an earlier event. Duplicate items, generic
+initial state, malformed values, customized titles and absent providers remain
+unknown. Node tests execute the actual packaged tray source with Electron stubs
+(no GUI) to verify startup, positive, explicit zero, invalid counts and unchanged
+icon/flash behavior.
+
+As a fallback, a narrow session-bus match accepts only
 `com.canonical.Unity.LauncherEntry.Update` for the exact desktop URI
 `application://teams-for-linux.desktop`. Only typed numeric `count` plus
 consistent `count-visible` fields are used; progress-only and malformed updates
@@ -134,7 +150,10 @@ This does not claim security against a malicious same-user process: application
 classes and app badge semantics are self-reported, just like desktop tray data.
 Snap/Flatpak desktop identities, hidden-to-tray apps without a mapped window,
 multiple account-specific emitters and identity changes need separate work.
-No broadcast observed means unknown—not a fabricated initial zero.
+No native numeric snapshot or broadcast observed means unknown—not a fabricated
+initial zero. The watcher prefers a current numeric tray snapshot over older
+queued events. An unavailable optional event subscription does not erase valid
+native snapshot evidence; the bounded watcher still exits on subscription error.
 
 ## Still not proven
 
