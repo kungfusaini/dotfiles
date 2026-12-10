@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Isolated, read-only chat badge experiment. Never a notification collector."""
+import argparse
+from dataclasses import dataclass
+import json
+import math
+import os
+from pathlib import Path
+import re
+import selectors
+import subprocess
+import sys
+import time
+
+APPS = ("whatsapp", "slack", "teams")
+LABELS = {"whatsapp": "WhatsApp", "slack": "Slack", "teams": "Teams"}
+CLASSES = {"com.rtosta.zapzap": "whatsapp", "slack": "slack", "teams-for-linux": "teams"}
+INTERFACE = "com.canonical.Unity.LauncherEntry"
+MATCH = f"type='signal',interface='{INTERFACE}',member='Update',arg0='application://teams-for-linux.desktop'"
+
+
+@dataclass(frozen=True)
+class Sample:
+    count: int | None = None
+    attention: bool | None = None
+    source: str = "unavailable"
+    at: float = 0.0
+    owner: tuple | None = None
+
+    def __post_init__(self):
+        if self.count is not None:
+            if type(self.count) is not int or not 0 <= self.count <= 9999:
+                raise ValueError("invalid badge count")
+            if self.attention is not (self.count > 0):
+                raise ValueError("inconsistent count and attention")
+        if self.attention is not None and type(self.attention) is not bool:
+            raise ValueError("invalid attention state")
+        if not math.isfinite(self.at) or self.at < 0:
+            raise ValueError("invalid observation time")
+
+
+def render(samples, now, ttl=60):
+    """The displayed sum is a lower bound when any provider is incomplete."""
+    details = {}
+    total = 0
+    unknown = dot = False
+    for app in APPS:
+        sample = samples.get(app, Sample())
+        stale = sample.attention is not None and not 0 <= now - sample.at < ttl
+        state = "stale" if stale else "unknown" if sample.attention is None else "attention" if sample.attention else "clear"
+        count = None if stale else sample.count
+        attention = None if stale else sample.attention
+        unknown |= attention is None
+        dot |= attention is True and count is None
+        total += count or 0
+        details[app] = {"state": state, "count": count, "attention": attention, "source": sample.source}
+    if total:
+        badge = str(total) + ("+" if unknown or dot else "") + (" ?" if unknown else "")
+    elif dot:
+        badge = "•" + (" ?" if unknown else "")
+    else:
+        badge = "?" if unknown else "0"
+    lines = ["App attention badges — not a total of unread messages"]
+    for app, item in details.items():
+        value = str(item["count"]) if item["count"] is not None else "unread activity (no count)" if item["attention"] else item["state"]
+        lines.append(f"{LABELS[app]}: {value}")
+    if unknown or dot:
+        lines.append("Incomplete: + is a lower bound; ? means unavailable or stale.")
+    return {"text": f"💬 {badge}", "tooltip": "\n".join(lines),
+            "class": "attention" if total or dot else "unknown" if unknown else "clear",
+            "complete": not (unknown or dot), "apps": details}
+
+
+def command_json(argv, deadline=None):
+    """No raw command output/errors enter the badge or diagnostic transcript."""
+    try:
+        timeout = 2 if deadline is None else min(2, deadline - time.monotonic())
+        if timeout <= 0:
+            return None
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=True)
+        return json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def bus_property(service, path, interface, prop, deadline=None):
+    result = command_json(["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short",
+                           "get-property", service, path, interface, prop], deadline)
+    return result.get("data") if isinstance(result, dict) else None
+
+
+def sender_pid(sender, deadline=None):
+    if not isinstance(sender, str) or not re.fullmatch(r":\d+\.\d+", sender):
+        return None
+    result = command_json(["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short", "call",
+                           "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                           "GetConnectionUnixProcessID", "s", sender], deadline)
+    data = result.get("data") if isinstance(result, dict) else None
+    return data[0] if isinstance(data, list) and len(data) == 1 and type(data[0]) is int else None
+
+
+def process_identity(pid):
+    try:
+        path = Path(f"/proc/{pid}")
+        if path.stat().st_uid != os.getuid():
+            return None
+        # Field 22, after the parenthesized command; avoid PID-reuse cache hits.
+        start = path.joinpath("stat").read_text().rsplit(")", 1)[1].split()[19]
+        return pid, start
+    except (OSError, IndexError):
+        return None
+
+
+def windows(deadline=None):
+    data = command_json(["hyprctl", "clients", "-j"], deadline)
+    return data if isinstance(data, list) else []
+
+
+def owners(clients, app):
+    return {identity for client in clients
+            if CLASSES.get(str(client.get("class", "")).lower()) == app
+            and type(client.get("pid")) is int
+            and (identity := process_identity(client["pid"])) is not None}
+
+
+def slack_tooltip(value, now, owner):
+    # These fixed English strings are from installed Slack 4.49.89. Unknown
+    # translations/formats remain unknown; never display arbitrary tooltip text.
+    if value == "No unread messages":
+        return Sample(0, False, "Slack native tray tooltip", now, owner)
+    if value == "You have unread messages":
+        return Sample(None, True, "Slack native tray tooltip", now, owner)
+    match = re.fullmatch(r"You have ([1-9][0-9]{0,3}) notifications?", value)
+    if match:
+        return Sample(int(match[1]), True, "Slack native tray tooltip", now, owner)
+    return Sample(source="Slack badge unavailable or unrecognized")
+
+
+def probe_slack(clients, now, deadline=None):
+    current = owners(clients, "slack")
+    if not current:
+        return Sample(source="Slack has no verifiable mapped window")
+    items = bus_property("org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher",
+                         "org.kde.StatusNotifierWatcher", "RegisteredStatusNotifierItems", deadline)
+    if isinstance(items, list):
+        found = []
+        for item in items:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if not isinstance(item, str) or "/" not in item:
+                continue
+            service, tail = item.split("/", 1)
+            if not re.fullmatch(r":\d+\.\d+", service):
+                continue
+            path = "/" + tail
+            # Check process ownership before reading any app properties. No
+            # notification service, app menus or unrelated tray tooltips queried.
+            identity = process_identity(sender_pid(service, deadline))
+            if identity not in current:
+                continue
+            app_id = bus_property(service, path, "org.kde.StatusNotifierItem", "Id", deadline)
+            if not isinstance(app_id, str) or app_id.lower() not in ("slack", "slack-client"):
+                continue
+            tip = bus_property(service, path, "org.kde.StatusNotifierItem", "ToolTip", deadline)
+            if isinstance(tip, list) and len(tip) == 4:
+                parsed = [slack_tooltip(text, now, identity) for text in tip[2:]
+                          if isinstance(text, str)]
+                known = [sample for sample in parsed if sample.attention is not None]
+                if known and len({(sample.count, sample.attention) for sample in known}) == 1:
+                    found.append(known[0])
+        if len(found) == 1:
+            return found[0]
+    return Sample(source="Slack does not expose a recognized tray badge here")
+
+
+def probe(clients, now, deadline=None):
+    result = {"slack": probe_slack(clients, now, deadline),
+              "teams": Sample(source="Waiting for a verified Teams badge event")}
+    whatsapps = [c for c in clients if CLASSES.get(str(c.get("class", "")).lower()) == "whatsapp"]
+    # Our installed hook publishes only a dot. An unmarked title is deliberately
+    # NOT evidence of a healthy synchronized zero (offline/login states exist).
+    if len(whatsapps) == 1 and whatsapps[0].get("title") == "WhatsApp (*)":
+        identity = process_identity(whatsapps[0].get("pid"))
+        result["whatsapp"] = Sample(None, True, "Existing ZapZap title marker", now, identity) if identity else Sample()
+    else:
+        result["whatsapp"] = Sample(source="ZapZap has no exported numeric/verified clear badge")
+    return result
+
+
+def teams_event(message):
+    """Accept only numeric Teams badge fields; discard other traffic/properties."""
+    if not isinstance(message, dict) or any(message.get(k) != v for k, v in
+            {"type": "signal", "interface": INTERFACE, "member": "Update"}.items()):
+        return None
+    payload = message.get("payload")
+    if not isinstance(payload, dict) or payload.get("type") != "sa{sv}":
+        return None
+    data = payload.get("data")
+    if not isinstance(data, list) or len(data) != 2 or data[0] != "application://teams-for-linux.desktop" or not isinstance(data[1], dict):
+        return None
+    count, visible = data[1].get("count"), data[1].get("count-visible")
+    if not isinstance(count, dict) or not isinstance(visible, dict):
+        return None
+    number = count.get("data")
+    if count.get("type") not in ("i", "u", "x", "t") or type(number) is not int or not 0 <= number <= 9999:
+        return None
+    if visible.get("type") != "b" or type(visible.get("data")) is not bool or visible["data"] != (number > 0):
+        return None
+    return number
+
+
+def accept_teams(message, clients, now, deadline=None):
+    count = teams_event(message)
+    if count is None:
+        return None
+    # busctl stamps messages before our potentially blocking probes. Retain
+    # that age rather than turning queued old events into fresh observations.
+    stamp = message.get("timestamp-realtime")
+    if type(stamp) is not int or stamp <= 0:
+        return None
+    age = time.time() - stamp / 1_000_000
+    if age < 0 or age > now:
+        return None
+    owner = process_identity(sender_pid(message.get("sender"), deadline))
+    if owner is None or owner not in owners(clients, "teams"):
+        return None
+    return Sample(count, count > 0, "Teams native LauncherEntry event", now - age, owner)
+
+
+def emit(samples, ttl):
+    print(json.dumps(render(samples, time.monotonic(), ttl)), flush=True)
+
+
+def start_monitor():
+    return subprocess.Popen(["busctl", "--user", "--json=short", f"--match={MATCH}", "monitor"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+
+
+def watch(seconds, ttl):
+    # Bounded passive subscription. Never own a desktop service or emit a signal.
+    monitor = start_monitor()
+    selector = selectors.DefaultSelector()
+    selector.register(monitor.stdout, selectors.EVENT_READ)
+    end = time.monotonic() + seconds
+    teams = Sample(source="No verified Teams badge event observed")
+    buffer = b""
+    dropping = False
+    try:
+        emit({"teams": teams}, ttl)
+        while time.monotonic() < end:
+            clients = windows(end)
+            samples = probe(clients, time.monotonic(), end)
+            if time.monotonic() >= end:
+                break
+            if teams.owner is not None and teams.owner not in owners(clients, "teams"):
+                teams = Sample(source="Teams badge owner unavailable")
+            samples["teams"] = teams
+            if monitor.poll() is not None:
+                samples["teams"] = Sample(source="Badge subscription unavailable")
+                emit(samples, ttl)
+                return 1
+            emit(samples, ttl)
+            for key, _mask in selector.select(timeout=min(1, max(0, end - time.monotonic()))):
+                chunk = os.read(key.fd, 65536)
+                lines = (buffer + chunk).split(b"\n")
+                buffer = lines.pop()
+                for line in lines:
+                    if time.monotonic() >= end:
+                        break
+                    if dropping:
+                        dropping = False
+                        continue
+                    if len(line) > 65536:
+                        continue
+                    try:
+                        sample = accept_teams(json.loads(line), clients, time.monotonic(), end)
+                        if sample is not None:
+                            teams = sample
+                            samples["teams"] = teams
+                            emit(samples, ttl)
+                    except (TypeError, ValueError, UnicodeError):
+                        pass
+                if len(buffer) > 65536:
+                    buffer = b""
+                    dropping = True
+        return 0
+    finally:
+        selector.close()
+        monitor.terminate()
+        try:
+            monitor.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            monitor.kill()
+            monitor.wait()
+        monitor.stdout.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--demo", action="store_true", help="synthetic counts only; no desktop access")
+    modes.add_argument("--snapshot", action="store_true", help="read-only native badge probe")
+    modes.add_argument("--watch", type=int, metavar="SECONDS", help="passive Teams badge probe, 1–60 seconds")
+    parser.add_argument("--ttl", type=int, default=60, help="observation freshness limit, 1–300 seconds")
+    args = parser.parse_args()
+    if not 1 <= args.ttl <= 300 or (args.watch is not None and not 1 <= args.watch <= 60):
+        parser.error("ttl must be 1–300 and watch must be 1–60 seconds")
+    now = time.monotonic()
+    if args.demo:
+        emit({app: Sample(count, count > 0, "SYNTHETIC DEMO", now)
+              for app, count in zip(APPS, (3, 2, 1))}, args.ttl)
+    elif args.snapshot:
+        emit(probe(windows(), now), args.ttl)
+    else:
+        return watch(args.watch, args.ttl)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
