@@ -1,0 +1,32 @@
+async page => {
+  const check = (condition, message) => { if (!condition) throw new Error(message); };
+  await page.goto('http://127.0.0.1:18764/');
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const bars = page.locator('.topbar .visualizer i');
+  check(await bars.count() === 5, 'Expected five bars');
+  const transform = () => bars.evaluateAll(items => items.map(item => getComputedStyle(item).transform));
+  const first = await transform();
+  await page.waitForTimeout(170);
+  check(JSON.stringify(first) !== JSON.stringify(await transform()), 'Playing bars must move');
+  const footprint = await page.locator('.topbar .visualizer').boundingBox();
+  check(footprint.width === 21 && footprint.height === 18, 'Icon footprint must be 21 × 18');
+  await page.getByRole('button', { name: 'Quiet', exact: true }).click();
+  check(await bars.first().evaluate(item => getComputedStyle(item).height) === '6px', 'Quiet bars should be shorter');
+  await page.getByRole('button', { name: 'Paused', exact: true }).click();
+  await page.waitForTimeout(400);
+  const paused = await transform();
+  await page.waitForTimeout(170);
+  check(JSON.stringify(paused) === JSON.stringify(await transform()), 'Paused bars must be still');
+  check(await page.getByRole('button', { name: 'Paused', exact: true }).getAttribute('aria-pressed') === 'true', 'Paused selection must be accessible');
+  check((await page.locator('.topbar .visualizer').boundingBox()).width === footprint.width, 'State must not shift layout');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.getByRole('button', { name: 'Playing', exact: true }).click();
+  check(await bars.first().evaluate(item => getComputedStyle(item).animationName) === 'none', 'Respect reduced motion');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 390, height: 700 });
+  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Mobile preview must not overflow');
+  await page.setViewportSize({ width: 1100, height: 780 });
+  check(errors.length === 0, `Page errors: ${errors.join(', ')}`);
+  return { passed: ['five bars', 'animated playing', '21×18 footprint', 'quiet state', 'paused settles', 'accessible state', 'stable layout', 'reduced motion', 'narrow viewport', 'no page errors'] };
+}

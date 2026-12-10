@@ -20,7 +20,13 @@ Project → Stream → agent sessions, guidance, tasks and history
 ## Explicit association
 
 A linked stream opens its `Project · Stream · Editor` workspace with Super+E;
-press again there to return to `Project · Stream`. Reopening reuses its panes.
+press again there to return to `Project · Stream`. If main has no windows, this
+restores its captured Pi conversations (or a normal terminal when none are
+available) and focuses the verified terminal. Entering Editor remembers current
+conversations first, even during a working turn, so a later manual main-window
+close does not require an earlier whole-stream close to be recoverable. Missing
+pane conversations are retained individually; a live pane supersedes its own
+older conversation. Reopening Editor reuses its panes.
 For an unlinked stream the **existing
 project picker** offers an explicit choice: create a new private draft or link an
 existing entry. Merely opening/searching/cancelling this chooser does not write the
@@ -126,9 +132,26 @@ reenter the same starting Editor without spawning another operation.
 Stream snapshots include both locations and preserve each window's workspace and
 Pi session identity. Working-agent and quiescence checks cover both. Stream close
 and archive confirmation include both locations; authoring startup and closure
-share a lock so closing cannot leave a delayed startup opening orphan windows.
+share a lock, with normal registered main entry coordinated by that same lock.
 A monotonic close marker in that same lock inode invalidates older pre-lock
 requests across an ordinary close, even though the stream remains registered.
+The picker’s normal main entry uses that same coordinated restoration path,
+including when Editor is the only surviving location. Delayed picker opens
+revalidate registration, close generation and user focus after preparation;
+terminal startup is verified rather than inferred from a spawned launcher.
+Session bookkeeping merges individual scope updates under a shared file lock.
+
+**Super+X from Editor closes the whole stream: main and Editor.** A close checks
+all panes and agent activity before touching the shared project Browser. Starting
+or unverified Pi agents are not treated as idle. Known Editor buffers must be
+verified saved through their own Neovim socket; Neovim is asked to `qall` without
+forcing, rather than killing its terminal. A moved window or changed process
+identity is left untouched. Partial failures retain a separate close-recovery
+checkpoint across retries, including conversations in panes that already exited.
+The error identifies surviving panes instead of claiming an atomic rollback.
+Close landing excludes both paired locations; empty registered main workspaces
+can be reopened safely. Project Browser checkpoint safeguards remain in place.
+
 Main restoration does not pull Editor sessions onto main; Super+E resumes the
 single retained authoring-owned Editor session when it is not already live.
 Multiple retained Editor sessions require explicit selection rather than a guess.

@@ -80,11 +80,15 @@ def run(args):
     (root / "labwc").mkdir()
     env = {**os.environ, "HOME": str(root / "home"), "XDG_RUNTIME_DIR": str(runtime),
            "XDG_CONFIG_HOME": str(root / "home" / ".config"), "XDG_CONFIG_DIRS": str(root / "empty"),
+           "XDG_DATA_HOME": str(root / "home" / ".local/share"),
+           "XDG_STATE_HOME": str(root / "home" / ".local/state"),
+           "XDG_CACHE_HOME": str(root / "home" / ".cache"),
            "WLR_BACKENDS": "headless", "WLR_HEADLESS_OUTPUTS": "1", "WLR_RENDERER": "gles2",
            "WLR_RENDER_DRM_DEVICE": args.render_node, "WLR_LIBINPUT_NO_DEVICES": "1",
            "XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland"}
     for key in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "HYPRLAND_INSTANCE_SIGNATURE",
                 "HL_INITIAL_WORKSPACE_TOKEN", "HL_EXEC_RULE_TOKEN", "PROJECT_OBJECT_LAUNCH_ID",
+                "VIMINIT", "EXINIT", "MYVIMRC", "NVIM_APPNAME",
                 "PROJECT_OBJECT_WORKSPACE_NAME", "PROJECT_PICKER_HYPRCTL"]:
         env.pop(key, None)
     env["PROJECT_PICKER_HYPRCTL"] = args.hyprctl
@@ -135,6 +139,10 @@ def run(args):
         wait_for(lambda: json.loads(ctl("monitors", "-j")))
         inner_socket = wait_for(lambda: next((p for p in runtime.glob("wayland-*") if p.is_socket() and p != socket), None))
         env["WAYLAND_DISPLAY"] = inner_socket.name
+        if args.stream_lifecycle:
+            from stream_lifecycle_integration import exercise
+            exercise(args, env, ctl, clients, root, events)
+            return
         helper = str(Path(args.helper).resolve())
         for label, strip in [("wrapped", "no"), ("lost-native-rules", "yes")]:
             case = root / label
@@ -210,6 +218,7 @@ def main():
     for name in ["hyprland", "hyprctl", "labwc", "kitty", "chromium"]:
         parser.add_argument("--" + name, required=True)
     parser.add_argument('--lua', action='store_true', help='Exercise native Lua config and IPC')
+    parser.add_argument('--stream-lifecycle', action='store_true', help='Exercise real hidden stream main/Editor open, focus, partial panes, close and restoration')
     parser.add_argument("--check-transient-focus", action="store_true")
     parser.add_argument("--simulate-human-consent", action="store_true",
                         help="Allow only explicitly bounded private test-human consent focus events")

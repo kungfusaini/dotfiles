@@ -491,7 +491,7 @@ print('detached target preserved', flush=True)
         client = self.client()
         client['workspace'] = {'name': editor}
         with tempfile.TemporaryDirectory() as directory, patch.multiple(app, RUNTIME=Path(directory) / 'runtime', STATE=Path(directory) / 'state'), \
-             patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM}, main)), \
+             patch.object(app, 'resolve_scope', return_value=({'id': PROJECT}, {'id': STREAM}, main)), \
              patch.object(app, 'validate_editor_role', return_value=editor), \
              patch.object(app, 'query', side_effect=lambda name: [client] if name == 'clients' else {'name': main}), \
              patch.object(app, 'entry_choices', return_value={'linked': STREAM}), \
@@ -556,6 +556,31 @@ print('detached target preserved', flush=True)
             self.assertEqual(app.allocate_port(STREAM), first)
             self.assertNotEqual(app.allocate_port(str(uuid.uuid4())), first)
 
+    def test_established_editor_does_not_undo_a_manual_move_to_main(self):
+        main, editor = 'Arcane Codex · Demo', 'Arcane Codex · Demo · Editor'
+        pane = self.client(role='arcane-nvim-' + STREAM)
+        with patch.object(app, 'process_start', return_value='111'), \
+             patch.object(app, 'query', return_value=[pane]), \
+             patch.object(app, 'desktop') as dispatch:
+            state = {'editorWorkspace': editor, 'nvim': app.record_window(pane)}
+            with self.assertRaisesRegex(ValueError, 'undo your move'):
+                app.migrate_owned_panes(state, {'id': STREAM}, main, editor)
+            dispatch.assert_not_called()
+
+    def test_layout_preflights_every_pane_before_first_mutation(self):
+        workspace = 'Arcane Codex · Demo'
+        first, second = self.client('0x123'), self.client('0x124')
+        second['grouped'] = ['0x124', '0x125']
+        monitor = {'id': 1, 'width': 1920, 'height': 1080, 'scale': 1, 'x': 0, 'y': 0}
+        def query(name):
+            return {'clients': [first, second], 'workspaces': [{'name': workspace, 'monitorID': 1}],
+                    'monitors': [monitor]}[name]
+        with patch.object(app, 'process_start', return_value='111'), \
+             patch.object(app, 'query', side_effect=query), patch.object(app, 'desktop') as dispatch:
+            with self.assertRaisesRegex(ValueError, 'layout left unchanged'):
+                app.arrange({'nvim': first, 'pi': second}, workspace)
+            dispatch.assert_not_called()
+
     def test_companion_toggle_reuses_panes_and_leaves_main_agent_untouched(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -578,6 +603,10 @@ print('detached target preserved', flush=True)
                 if operation == 'workspace':
                     active[0] = argument.removeprefix('name:')
             def run(args, **kwargs):
+                if args[:2] == ['project-picker-tui', '--restore-main']:
+                    self.assertIn('--requested-at', args)
+                    self.assertIn('--origin', args)
+                    active[0] = main
                 if args[:2] == ['project-browser', 'open']:
                     c = self.client('0x999', 'browser')
                     c['workspace'] = {'name': kwargs['env']['PROJECT_OBJECT_LAUNCH_WORKSPACE_NAME']}
@@ -644,6 +673,27 @@ print('detached target preserved', flush=True)
                     detach.assert_called_once_with()
                 self.assertEqual(active[0], main)
                 self.assertEqual(terminal.call_count, 3)
+                # E04: exhaust pane presence, repair only missing panes, then
+                # repeat the round trip. Surviving panes retain identity.
+                args.stream, args.no_focus = None, False
+                for mask in range(8):
+                    with self.subTest(mask=mask):
+                        active[0] = main
+                        panes = [next(c for c in clients if c['class'].startswith(prefix))
+                                 for prefix in ('arcane-nvim-', 'arcane-pi-', 'browser')]
+                        keep = [c for bit, c in enumerate(panes) if mask & (1 << bit)]
+                        clients[:] = [main_pi, *keep]
+                        before = terminal.call_count
+                        app.open_view(args)
+                        self.assertEqual(active[0], editor)
+                        self.assertEqual(len(clients), 4)
+                        self.assertTrue(all(c in clients for c in keep))
+                        self.assertEqual(terminal.call_count - before,
+                                         int(not mask & 1) + int(not mask & 2))
+                        app.open_view(args)
+                        self.assertEqual(active[0], main)
+                        app.open_view(args)
+                        self.assertEqual(len(clients), 4)
 
 
 if __name__ == '__main__':

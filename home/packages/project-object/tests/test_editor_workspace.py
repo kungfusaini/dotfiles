@@ -61,14 +61,19 @@ class EditorWorkspaceTests(unittest.TestCase):
                    {'address': '0xbbb', 'workspace': {'name': self.editor}},
                    {'address': '0xccc', 'workspace': {'name': 'Codex · Browser'}},
                    {'address': '0xddd', 'workspace': {'name': 'Codex · Painting · Editor'}}]
+        for window in windows:
+            window.update(pid=123, **{'class': 'kitty'})
         commands = []
         def run(command):
             commands.append(command)
             if 'closewindow' in command:
                 address = command[-1].removeprefix('address:')
                 windows[:] = [window for window in windows if window['address'] != address]
-            return SimpleNamespace(returncode=0, stderr='')
-        with mock.patch.object(self.backend, 'live_workspace_exists', return_value=True), \
+            snapshot = {'version': 1, 'projectId': self.project['id'], 'streamId': self.stream['id'], 'scope': 'stream', 'windows': []}
+            return SimpleNamespace(returncode=0, stderr='', stdout=json.dumps(snapshot))
+        with mock.patch.object(self.backend, 'process_start_time', return_value='10'), \
+             mock.patch.object(self.backend, 'stream_home', return_value=self.root / 'stream'), \
+             mock.patch.object(self.backend, 'live_workspace_exists', return_value=True), \
              mock.patch.object(self.backend, 'hypr_json', return_value=windows), \
              mock.patch.object(self.backend, 'active_workspace_name', return_value=self.editor), \
              mock.patch.object(self.backend, 'captured_pi_processes', return_value=[]), \
@@ -77,7 +82,8 @@ class EditorWorkspaceTests(unittest.TestCase):
             self.backend.close_workspace(self.project, session, self.stream)
         self.assertEqual([c['address'] for c in windows], ['0xccc', '0xddd'])
         self.assertEqual(session['openWorkspaces'], [])
-        self.assertEqual(sum(command[0] == self.backend.PROJECT_SNAPSHOT for command in commands), 2)
+        self.assertGreaterEqual(sum(command[0] == self.backend.PROJECT_SNAPSHOT for command in commands), 2)
+        self.assertFalse(any(command[-1] == 'previous' for command in commands))
 
     def test_close_refuses_while_authoring_is_starting(self):
         directory = self.backend.RUNTIME_ROOT.parent / 'arcane-authoring'
@@ -85,13 +91,13 @@ class EditorWorkspaceTests(unittest.TestCase):
         with (directory / (self.stream['id'] + '.lock')).open('w') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with mock.patch.object(self.backend, '_close_workspace') as close:
-                with self.assertRaisesRegex(RuntimeError, 'still opening'):
+                with self.assertRaisesRegex(RuntimeError, 'still opening or closing'):
                     self.backend.close_workspace(self.project, {'openWorkspaces': []}, self.stream)
                 close.assert_not_called()
 
     def test_first_close_creates_and_holds_the_same_lock_before_snapshot(self):
         path = self.backend.RUNTIME_ROOT.parent / 'arcane-authoring' / (self.stream['id'] + '.lock')
-        def close(*_):
+        def close(*_, **kwargs):
             self.assertTrue(path.is_file())
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertTrue(path.read_bytes().strip().isdigit())

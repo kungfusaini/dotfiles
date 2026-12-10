@@ -16,7 +16,7 @@ from urllib.request import urlopen
 
 from entries import atomic_write, ensure_entry, entry_choices, locked, read_regular, safe_directory, uuid_string
 from hyprland_control import desktop_argv, rule_args
-from project_object import (RegistryError, read_registry, read_stream_registry_view, stream_workspace_name,
+from project_object import (RegistryError, project_workspace_lock, read_registry, read_stream_registry_view, stream_workspace_name,
                             stream_workspace_names, validate_stream_editor_workspace)
 from agent_browser import app_launch_matches
 
@@ -149,8 +149,16 @@ def arrange(windows, workspace):
     target = next((w for w in workspaces if w.get('name') == workspace), None)
     if target is None:
         raise ValueError('Invoking workspace no longer exists')
-    monitor = next(m for m in query('monitors') if m['id'] == target['monitorID'])
+    monitor = next((m for m in query('monitors') if m['id'] == target['monitorID']), None)
+    if monitor is None:
+        raise ValueError('Editor display disappeared; layout left unchanged')
     geometries = pane_geometry(monitor)
+    # Check every pane before the first irreversible layout change.
+    clients = query('clients')
+    for client in windows.values():
+        current = same_window(record_window(client), clients, workspace)
+        if current is None or current.get('grouped') or current.get('fullscreen'):
+            raise ValueError('Authoring pane disappeared, is grouped or is fullscreen; layout left unchanged')
     for role, client in windows.items():
         current = same_window(record_window(client), query('clients'), workspace)
         if current is None:
@@ -400,6 +408,8 @@ def migrate_owned_panes(state, stream, main, editor):
             raise ValueError('Cannot safely relocate an existing authoring pane')
         if role == 'pi' and find_pi(stream['id'], main, clients, client['address']) != client:
             raise ValueError('Cannot verify the existing authoring agent')
+        if state.get('editorWorkspace') == editor:
+            raise ValueError('An authoring pane was moved to main; refusing to undo your move')
         moves.append(client)
     # Validate the full migration before moving any window.
     for client in moves:
@@ -449,7 +459,12 @@ def open_view(args):
     elif origin == workspace:
         # A companion belongs to exactly one stream, so its return target is
         # that stream's main workspace, never the project-wide browser.
-        desktop('workspace', 'name:' + main)
+        if any(c.get('mapped') and c.get('workspace', {}).get('name') == main
+               and c.get('class') not in ('project-picker', 'dev.project_object.Picker') for c in query('clients')):
+            desktop('workspace', 'name:' + main)
+        else:
+            run(['project-picker-tui', '--restore-main', '--project-id', project['id'],
+                 '--stream-id', stream['id'], '--requested-at', str(requested_at), '--origin', origin], timeout=60)
         return
     choices = entry_choices(CONTENT, PROJECT, stream['id'])
     if not choices['linked'] and not args.bind_page and not getattr(args, 'create_entry', False):
@@ -460,7 +475,7 @@ def open_view(args):
     # A shortcut switches only after verifying role ownership. Explicit agent
     # --no-focus handoffs can create the companion silently without switching.
     focus = not args.no_focus and not os.environ.get('PI_CODING_AGENT')
-    with locked(RUNTIME / (stream['id'] + '.lock'), nonblocking=True):
+    with locked(RUNTIME / (stream['id'] + '.lock'), nonblocking=True), project_workspace_lock(RUNTIME, project['id']):
         closed_at = read_regular(RUNTIME / (stream['id'] + '.lock')).strip()
         if closed_at and (not closed_at.isdigit() or int(closed_at) >= requested_at):
             raise ValueError('Stream closed after this Editor request began; open it again deliberately')
@@ -476,6 +491,10 @@ def open_view(args):
         existing = [c for c in query('clients') if c.get('mapped') and c.get('workspace', {}).get('name') == workspace]
         if existing and state.get('editorWorkspace') != workspace:
             raise ValueError('Editor workspace already contains unowned windows; refusing to adopt it')
+        # Remember main conversations before leaving them, not only during a
+        # later whole-stream close. A manual main-window close can then be
+        # recovered by the Editor → main toggle as well.
+        run(['project-snapshot', '--remember', '--project-id', project['id'], '--stream-id', stream['id']])
         migrate_owned_panes(state, stream, main, workspace)
         state['editorWorkspace'] = workspace
         atomic_write(state_file, state)

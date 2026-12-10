@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import shlex
 import stat
 import subprocess
 import sys
@@ -23,10 +24,12 @@ from project_object import (  # noqa: E402
     ensure_private_directory,
     ensure_private_file,
     fuzzy_directory_matches,
+    merge_retained_windows,
     normalized_name as canonical_normalized_name,
     project_browser_workspace_name as canonical_project_browser_workspace_name,
     project_home as canonical_project_home,
     project_session_directory,
+    project_workspace_lock,
     read_registry,
     read_stream_registry as canonical_read_stream_registry,
     read_stream_registry_view as canonical_read_stream_registry_view,
@@ -98,6 +101,27 @@ def write_json_atomic(file, value):
         # The new state is already visible. Continuing is more coherent than
         # attempting a rollback that could orphan the committed record.
         pass
+
+
+def update_session_scope(session, scope, opened):
+    """Merge one operation into current shared bookkeeping, not a GUI cache."""
+    ensure_directory(RUNTIME_ROOT)
+    descriptor = os.open(RUNTIME_ROOT / 'session-update.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_nlink != 1:
+            raise RuntimeError('Unsafe session-update lock')
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        latest = load_session(read_only=True) if SESSION_PATH.exists() else dict(session)
+        scopes = [item for item in latest['openWorkspaces'] if item != scope]
+        if opened:
+            scopes.append(scope)
+        latest['openWorkspaces'] = scopes
+        write_json_atomic(SESSION_PATH, latest)
+        session.clear()
+        session.update(latest)
+    finally:
+        os.close(descriptor)
 
 
 def project_home(project):
@@ -637,8 +661,9 @@ def reconcile_session(registry, session):
         if live_names.intersection(names):
             retained.append(scope)
     if retained != session["openWorkspaces"]:
-        session["openWorkspaces"] = retained
-        write_json_atomic(SESSION_PATH, session)
+        removed = [scope for scope in session['openWorkspaces'] if scope not in retained]
+        for scope in removed:
+            update_session_scope(session, scope, False)
     return session
 
 
@@ -933,26 +958,41 @@ def session_id_exists(project, stream, session_id):
 
 def read_workspace_snapshot(project, stream=None):
     home = stream_home(project, stream) if stream else project_home(project)
-    target = home / "snapshots" / "workspace.json"
-    try:
-        metadata = target.lstat()
-        if target.is_symlink() or not target.is_file() or metadata.st_size > MAX_SNAPSHOT_BYTES:
+    pending = home / 'snapshots' / 'close-recovery.json'
+    def read(target):
+        result = _read_regular_file(target, MAX_SNAPSHOT_BYTES)
+        if result is None:
             return None
-        snapshot = json.loads(target.read_bytes().decode("utf-8"))
-    except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    if not isinstance(snapshot, dict) or snapshot.get("version") != 1 or snapshot.get("projectId") != project["id"]:
-        return None
-    if stream:
-        if snapshot.get("scope") != "stream" or snapshot.get("streamId") != stream["id"]:
+        try:
+            snapshot = json.loads(result[0].decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             return None
-    elif snapshot.get("scope") != "project":
-        return None
-    return snapshot
+        if not isinstance(snapshot, dict) or snapshot.get('version') != 1 or snapshot.get('projectId') != project['id']:
+            return None
+        if stream:
+            if snapshot.get('scope') != 'stream' or snapshot.get('streamId') != stream['id']:
+                return None
+        elif snapshot.get('scope') != 'project':
+            return None
+        return snapshot
+
+    current = read(home / 'snapshots' / 'workspace.json')
+    if not pending.exists() and not pending.is_symlink():
+        return current
+    recovery = read(pending)
+    if recovery is None:
+        return None  # Never hide or replace an unreadable partial-close checkpoint.
+    recovery_time = recovery.get('capturedAt') if isinstance(recovery.get('capturedAt'), str) else ''
+    if (current is not None and isinstance(current.get('capturedAt'), str)
+            and current['capturedAt'] > recovery_time):
+        main = stream_workspace_name(project, stream) if stream else project['name']
+        windows = merge_retained_windows(recovery.get('windows', []), current.get('windows', []), main, partial=True)
+        return {**current, 'windows': windows}
+    return recovery
 
 
-def captured_pi_processes(project, stream=None):
-    snapshot = read_workspace_snapshot(project, stream)
+def captured_pi_processes(project, stream=None, *, snapshot=None):
+    snapshot = snapshot if snapshot is not None else read_workspace_snapshot(project, stream)
     if not snapshot:
         return []
     processes = {}
@@ -1147,23 +1187,50 @@ def restored_pi_plan(project, stream=None):
     return {"sessionIds": session_ids, "unsupported": unsupported}
 
 
-def enter_workspace(project, session, launch_terminal, *, stream=None, pi_arguments=None):
+def launch_main_terminal(command, workspace):
+    """Launch with an exact placement rule and prove the new process/window."""
+    from project_object import process_has_launch_id
+    token = uuid.uuid4().hex
+    before = {c.get('address') for c in hypr_json('clients')}
+    environment = {'PROJECT_OBJECT_LAUNCH_ID': token, 'PROJECT_OBJECT_LAUNCH_WORKSPACE_NAME': workspace,
+                   'PROJECT_OBJECT_DATA_DIR': str(DATA_ROOT), 'PROJECT_OBJECT_STATE_DIR': str(STATE_ROOT),
+                   'PROJECT_OBJECT_RUNTIME_DIR': str(RUNTIME_ROOT), 'PROJECT_PICKER_KITTY': KITTY,
+                   'PROJECT_PICKER_HYPRCTL': HYPRCTL}
+    payload = {'command': shlex.join(['env', *(k + '=' + v for k, v in environment.items()), *command]),
+               'rules': {'workspace': 'name:' + workspace + ' silent', 'no_initial_focus': True,
+                         'suppress_event': 'activate activatefocus'}}
+    result = run([HYPRCTL, 'dispatch', 'exec', payload])
+    if result.returncode != 0 or result.stdout.strip() != 'ok':
+        raise RuntimeError('Could not launch the main terminal')
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        matches = [c for c in hypr_json('clients') if c.get('mapped') and c.get('address') not in before
+                   and process_has_launch_id(c.get('pid'), token)]
+        if len(matches) > 1:
+            raise RuntimeError('Ambiguous main terminal launch; windows left untouched')
+        if matches:
+            if matches[0].get('workspace', {}).get('name') != workspace:
+                raise RuntimeError('Main terminal mapped outside its requested workspace; window left untouched')
+            return matches[0]
+        time.sleep(.05)
+    raise RuntimeError('Main terminal startup was not verified; a terminal may still be starting')
+
+
+def enter_workspace(project, session, launch_terminal, *, stream=None, pi_arguments=None, terminal_launcher=None,
+                    restore_missing_main=False):
     name = stream_workspace_name(project, stream) if stream else workspace_name(project)
     scope = stream_scope(project, stream) if stream else project_scope(project)
     opening = not scope_is_open(session, scope)
-    if opening and live_workspace_exists(name):
+    if opening and live_workspace_exists(name) and workspace_clients(name):
         raise RuntimeError(f"A live Hyprland workspace named ‘{name}’ already exists")
 
     previous_workspace = active_workspace_name()
     previous_scopes = list(session["openWorkspaces"])
-    if scope not in session["openWorkspaces"]:
-        session["openWorkspaces"].append(scope)
-    write_json_atomic(SESSION_PATH, session)
+    update_session_scope(session, scope, True)
 
     result = run([HYPRCTL, "dispatch", "workspace", f"name:{name}"])
     if result.returncode != 0:
-        session["openWorkspaces"] = previous_scopes
-        write_json_atomic(SESSION_PATH, session)
+        update_session_scope(session, scope, scope in previous_scopes)
         label = f"stream {stream['name']}" if stream else f"project {project['name']}"
         raise RuntimeError(f"Could not enter {label} workspace")
 
@@ -1172,7 +1239,7 @@ def enter_workspace(project, session, launch_terminal, *, stream=None, pi_argume
         if stream:
             base_command.extend(["--stream-id", stream["id"]])
 
-        restore_plan = restored_pi_plan(project, stream) if opening and pi_arguments is None else None
+        restore_plan = restored_pi_plan(project, stream) if (opening or restore_missing_main) and pi_arguments is None else None
         if restore_plan and restore_plan["sessionIds"]:
             commands = [base_command + ["-e", "pi", "--session", session_id] for session_id in restore_plan["sessionIds"]]
         else:
@@ -1182,18 +1249,28 @@ def enter_workspace(project, session, launch_terminal, *, stream=None, pi_argume
             commands = [command]
 
         launched = 0
+        launched_windows = []
+        focus_before = hypr_json('activewindow').get('address') if terminal_launcher else None
         try:
             for command in commands:
-                subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                if terminal_launcher:
+                    launched_windows.append(terminal_launcher(command, name))
+                else:
+                    subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 launched += 1
         except OSError as error:
             if launched == 0:
-                session["openWorkspaces"] = previous_scopes
-                write_json_atomic(SESSION_PATH, session)
+                update_session_scope(session, scope, scope in previous_scopes)
                 if previous_workspace:
                     run([HYPRCTL, "dispatch", "workspace", f"name:{previous_workspace}"])
                 raise
             raise RuntimeError(f"Restored {launched} Pi session(s), but another terminal could not be launched: {error}") from error
+
+        if (terminal_launcher and launched_windows and active_workspace_name() == name
+                and hypr_json('activewindow').get('address') in (None, '', focus_before)):
+            chosen = launched_windows[0]
+            if isinstance(chosen, dict) and chosen.get('address'):
+                run([HYPRCTL, 'dispatch', 'focuswindow', 'address:' + chosen['address']])
 
         if restore_plan and restore_plan["unsupported"]:
             if restore_plan["sessionIds"]:
@@ -1205,7 +1282,8 @@ def enter_workspace(project, session, launch_terminal, *, stream=None, pi_argume
                 notify_warning("No captured Pi session could be reconstructed; opened a fresh terminal instead.")
 
 def enter_project(project, session, launch_terminal):
-    enter_workspace(project, session, launch_terminal)
+    with project_workspace_lock(RUNTIME_ROOT.parent / 'arcane-authoring', project['id']):
+        enter_workspace(project, session, launch_terminal)
 
 
 def enter_stream(project, stream, session, launch_terminal=True, *, pi_arguments=None):
@@ -1213,6 +1291,37 @@ def enter_stream(project, stream, session, launch_terminal=True, *, pi_arguments
     if not launch_terminal and stream.get("worktree") and not git_output(stream["worktree"]["directory"], "branch", "--show-current"):
         notify_warning(f"{stream['name']} is on detached HEAD; create a branch before committing work you want to keep.")
     enter_workspace(project, session, launch_terminal, stream=stream, pi_arguments=pi_arguments)
+
+
+def enter_registered_project(project, session, launch_terminal=False):
+    with project_workspace_lock(RUNTIME_ROOT.parent / 'arcane-authoring', project['id']):
+        registry = load_registry()
+        fresh = next((p for p in registry['projects'] if p['id'] == project['id'] and not p.get('archivedAt')), None)
+        if fresh is None or fresh['name'] != project['name']:
+            raise RuntimeError('Project is archived or changed; select it again')
+        missing = not workspace_clients(fresh['name'])
+        enter_workspace(fresh, session, missing, terminal_launcher=launch_main_terminal, restore_missing_main=missing)
+        update_session_scope(session, project_scope(fresh), True)
+
+
+def enter_registered_stream(project, stream, session, launch_terminal=False, *, pi_arguments=None,
+                            requested_at=None, origin=None):
+    requested_at = requested_at if requested_at is not None else time.monotonic_ns()
+    with authoring_scope_lock(stream, closing=False, requested_at=requested_at), \
+         project_workspace_lock(RUNTIME_ROOT.parent / 'arcane-authoring', project['id']):
+        _registry, fresh_project, _streams, fresh_stream = resolve_active_stream(project['id'], stream['id'])
+        if (fresh_project['name'], fresh_stream['name']) != (project['name'], stream['name']):
+            raise RuntimeError('Stream identity changed while opening; select it again')
+        validate_stream_editor_workspace(DATA_ROOT, _registry, fresh_project, fresh_stream)
+        prepare_stream_worktree(fresh_project, fresh_stream)
+        # A delayed request must not pull the user back from another workspace.
+        if origin is not None and active_workspace_name() != origin:
+            raise RuntimeError('Workspace changed while opening; select the stream again')
+        name = stream_workspace_name(fresh_project, fresh_stream)
+        missing_main = not workspace_clients(name)
+        enter_workspace(fresh_project, session, missing_main or pi_arguments is not None, stream=fresh_stream,
+                        pi_arguments=pi_arguments, terminal_launcher=launch_main_terminal, restore_missing_main=missing_main)
+        update_session_scope(session, stream_scope(fresh_project, fresh_stream), True)
 
 
 def workspace_clients(name):
@@ -1233,7 +1342,7 @@ def scope_workspace_clients(project, stream=None):
 
 
 @contextmanager
-def authoring_scope_lock(stream):
+def authoring_scope_lock(stream, *, closing=True, requested_at=None):
     directory = RUNTIME_ROOT.parent / 'arcane-authoring'
     ensure_directory(directory)
     descriptor = os.open(directory / (stream['id'] + '.lock'), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -1244,56 +1353,138 @@ def authoring_scope_lock(stream):
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise RuntimeError('Authoring is still opening; wait before closing the stream') from error
+            raise RuntimeError('Stream is still opening or closing; wait before retrying') from error
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        previous = os.read(descriptor, 128).strip()
+        if requested_at is not None and previous and (not previous.isdigit() or int(previous) >= requested_at):
+            raise RuntimeError('Stream closed after this opening request; select it again deliberately')
         # Invalidate requests that began before this close/archive attempt but
         # had not acquired the lock yet. Keep the lock inode stable.
-        marker = str(time.monotonic_ns()).encode() + b'\n'
-        os.ftruncate(descriptor, 0)
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        os.write(descriptor, marker)
-        os.fsync(descriptor)
+        if closing:
+            marker = str(time.monotonic_ns()).encode() + b'\n'
+            os.ftruncate(descriptor, 0)
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            os.write(descriptor, marker)
+            os.fsync(descriptor)
         yield
     finally:
         os.close(descriptor)
 
 
-def close_workspace(project, session, stream=None, *, authoring_locked=False):
+def close_workspace(project, session, stream=None, *, authoring_locked=False, before_close=None):
     if stream:
         registry, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
         validate_stream_editor_workspace(DATA_ROOT, registry, project, stream)
         if not authoring_locked:
             with authoring_scope_lock(stream):
-                return _close_workspace(project, session, stream)
-    return _close_workspace(project, session, stream)
+                return _close_workspace(project, session, stream, before_close=before_close)
+    return _close_workspace(project, session, stream, before_close=before_close)
 
 
-def _close_workspace(project, session, stream=None):
+def capture_close_snapshot(project, stream=None):
+    command = [PROJECT_SNAPSHOT, '--check-only', '--project-id', project['id']]
+    command += ['--stream-id', stream['id']] if stream else ['--project-scope']
+    result = run(command)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or 'snapshot capture failed')
+    try:
+        value = json.loads(result.stdout)
+    except (ValueError, TypeError) as error:
+        raise RuntimeError('Invalid close validation snapshot') from error
+    if (not isinstance(value, dict) or value.get('version') != 1 or value.get('projectId') != project['id']
+            or value.get('streamId') != (stream['id'] if stream else None)
+            or not isinstance(value.get('windows'), list)):
+        raise RuntimeError('Close validation snapshot has the wrong scope')
+    return value
+
+
+def close_window_identity(client):
+    pid = client.get('pid')
+    address = client.get('address')
+    start = process_start_time(pid) if type(pid) is int and pid > 0 else None
+    if not start or not isinstance(address, str) or not re.fullmatch(r'0x[0-9a-fA-F]+', address):
+        raise RuntimeError('Cannot prove a window identity; workspace left open')
+    return (address, pid, start, client.get('class'), client.get('workspace', {}).get('name'))
+
+
+def retain_close_snapshot(project, stream, snapshot):
+    home = stream_home(project, stream) if stream else project_home(project)
+    pending = home / 'snapshots' / 'close-recovery.json'
+    # Retain sessions already closed by an earlier partial attempt. Fresh
+    # captures are liveness checks, never replacements for recovery evidence.
+    old = read_workspace_snapshot(project, stream)
+    if pending.exists() and old is None:
+        raise RuntimeError('Cannot read the partial-close recovery checkpoint; refusing to replace it')
+    if old is not None:
+        main = stream_workspace_name(project, stream) if stream else project['name']
+        windows = merge_retained_windows(old.get('windows', []), snapshot['windows'], main, partial=pending.exists())
+        snapshot = {**snapshot, 'windows': windows}
+    if len(json.dumps(snapshot).encode()) > MAX_SNAPSHOT_BYTES:
+        raise RuntimeError('Recovery checkpoint is too large; existing evidence left untouched')
+    write_json_atomic(pending, snapshot)
+    return pending, snapshot
+
+
+def verify_editor_buffers(stream, clients):
+    editors = [c for c in clients if stream and c.get('class') == 'arcane-nvim-' + stream['id']]
+    if not editors:
+        return
+    if len(editors) != 1:
+        raise RuntimeError('Ambiguous Editor panes; save/close them explicitly before retrying')
+    socket = RUNTIME_ROOT.parent / 'arcane-authoring' / (stream['id'] + '.nvim.sock')
+    try:
+        result = subprocess.run(['nvim', '--server', str(socket), '--remote-expr',
+                                 'json_encode([getpid(), len(filter(getbufinfo(), {_, b -> b.changed}))])'],
+                                text=True, capture_output=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError('Cannot verify Editor unsaved buffers; save/close the editor before retrying') from error
+    try:
+        pid, modified = json.loads(result.stdout)
+        seen = set()
+        while type(pid) is int and pid > 1 and pid not in seen and pid != editors[0].get('pid'):
+            seen.add(pid)
+            text = (Path('/proc') / str(pid) / 'stat').read_text()
+            pid = int(text[text.rfind(')') + 2:].split()[1])
+        verified = pid == editors[0].get('pid') and type(modified) is int and modified == 0
+    except (OSError, ValueError, TypeError, IndexError):
+        verified = False
+    if result.returncode or not verified:
+        raise RuntimeError('Editor has unsaved or unverified buffers; save/close the editor before retrying')
+
+
+def close_landing_workspace(project, names):
+    live = [w.get('name') for w in hypr_json('workspaces') if isinstance(w, dict)]
+    candidates = [project['name']] + sorted(n for n in live if isinstance(n, str) and n.startswith(project['name'] + ' · '))
+    candidates += [n for n in live if isinstance(n, str) and not n.startswith('special:')]
+    return next((n for n in candidates if n in live and n not in names), None)
+
+
+def _close_workspace(project, session, stream=None, *, before_close=None):
     scope = stream_scope(project, stream) if stream else project_scope(project)
     name = stream_workspace_name(project, stream) if stream else workspace_name(project)
     label = f"stream {stream['name']}" if stream else f"project workspace {project['name']}"
     names = scope_workspace_names(project, stream)
     live = any(live_workspace_exists(item) for item in names)
     if scope not in session["openWorkspaces"] and not live:
+        if before_close:
+            before_close()
         return
     if not live:
-        session["openWorkspaces"] = [item for item in session["openWorkspaces"] if item != scope]
-        write_json_atomic(SESSION_PATH, session)
+        if before_close:
+            before_close()
+        update_session_scope(session, scope, False)
         return
 
-    snapshot_command = [PROJECT_SNAPSHOT, "--project-id", project["id"]]
-    if stream:
-        snapshot_command.extend(["--stream-id", stream["id"]])
-    else:
-        snapshot_command.append("--project-scope")
-    snapshot = run(snapshot_command)
-    if snapshot.returncode != 0:
-        detail = snapshot.stderr.strip() or "snapshot capture failed"
-        raise RuntimeError(f"Could not close {label}: {detail}")
+    snapshot = capture_close_snapshot(project, stream)
+    clients = scope_workspace_clients(project, stream)
+    identities = {close_window_identity(c) for c in clients}
+    verify_editor_buffers(stream, clients)
 
     stopped_processes = []
     close_requests = []
+    browser_attempted = False
     try:
-        processes = captured_pi_processes(project, stream)
+        processes = captured_pi_processes(project, stream, snapshot=snapshot)
         close_requests = request_pi_quiescence(processes)
         for process in processes:
             pid = process["pid"]
@@ -1316,45 +1507,76 @@ def _close_workspace(project, session, stream=None):
                 raise RuntimeError(f"Could not pause Pi before closing {label}: {error}") from error
             stopped_processes.append(pidfd)
 
-        # Re-capture after pausing Pi. If a turn began after the first capture,
-        # its working activity is now stable and this second check refuses close.
-        snapshot = run(snapshot_command)
-        if snapshot.returncode != 0:
-            detail = snapshot.stderr.strip() or "snapshot revalidation failed"
-            raise RuntimeError(f"Could not close {label}: {detail}")
+        proven_processes = {(p['pid'], p['startTime']) for p in processes}
 
-        clients = scope_workspace_clients(project, stream)
-        addresses = []
-        for client in clients:
-            address = str(client.get("address", ""))
-            if not re.fullmatch(r"0x[0-9a-fA-F]+", address):
-                raise RuntimeError(f"Could not safely identify a window in {name}")
-            addresses.append(address)
+        def revalidate():
+            fresh = capture_close_snapshot(project, stream)
+            fresh_processes = captured_pi_processes(project, stream, snapshot=fresh)
+            if not {(p['pid'], p['startTime']) for p in fresh_processes}.issubset(proven_processes):
+                raise RuntimeError('A new Pi started during close; workspace left open, retry when settled')
+            current = scope_workspace_clients(project, stream)
+            if not {close_window_identity(c) for c in current}.issubset(identities):
+                raise RuntimeError('Windows changed during close; workspace left open, retry deliberately')
+            # A newly launched authoring agent without an activity record is not
+            # proof of an idle agent. Do not sweep it up as an ordinary window.
+            verified_agents = {w.get('address') for w in fresh['windows'] if w.get('piProcesses')}
+            if stream and any(c.get('class') == 'arcane-pi-' + stream['id']
+                              and c.get('address') not in verified_agents for c in current):
+                raise RuntimeError('Editor agent is still starting')
+            verify_editor_buffers(stream, current)
+            return current, fresh
 
+        _current, settled_snapshot = revalidate()
+        pending, recovery = retain_close_snapshot(project, stream, settled_snapshot)
+        if before_close:
+            browser_attempted = bool(before_close())
         if active_workspace_name() in names:
-            if stream and project_scope(project) in session["openWorkspaces"] and live_workspace_exists(project["name"]):
-                result = run([HYPRCTL, "dispatch", "workspace", f"name:{project['name']}"])
-            else:
-                result = run([HYPRCTL, "dispatch", "workspace", "previous"])
-            if result.returncode != 0:
-                raise RuntimeError(f"Could not leave {label}")
+            landing = close_landing_workspace(project, names)
+            if landing:
+                result = run([HYPRCTL, 'dispatch', 'workspace', 'name:' + landing])
+                if result.returncode != 0:
+                    raise RuntimeError(f'Could not leave {label}')
 
-        for address in addresses:
-            result = run([HYPRCTL, "dispatch", "closewindow", f"address:{address}"])
+        for identity in sorted(identities):
+            current, _fresh = revalidate()
+            live_identity = next((close_window_identity(c) for c in current if c.get('address') == identity[0]), None)
+            if live_identity is None:
+                # Re-check the complete compositor list: a moved pane is not
+                # ours to close, and is not equivalent to a successfully exited one.
+                if any(c.get('address') == identity[0] for c in hypr_json('clients')):
+                    raise RuntimeError('A window moved out of the stream during close; left untouched')
+                continue
+            if live_identity != identity:
+                raise RuntimeError('A window changed identity during close; left untouched')
+            if stream and identity[3] == 'arcane-nvim-' + stream['id']:
+                # Ask Neovim itself to exit without !. Closing Kitty directly
+                # can discard a buffer or leave its active-process dialog open.
+                socket = RUNTIME_ROOT.parent / 'arcane-authoring' / (stream['id'] + '.nvim.sock')
+                subprocess.run(['nvim', '--server', str(socket), '--remote-expr', 'execute("qall")'],
+                               text=True, capture_output=True, timeout=3)
+                continue
+            result = run([HYPRCTL, 'dispatch', 'closewindow', 'address:' + identity[0]])
             if result.returncode != 0:
-                raise RuntimeError(f"Could not close a window in {name}; workspace remains marked open")
+                raise RuntimeError(f'Could not close a window in {name}; recovery checkpoint retained')
 
-        deadline = time.monotonic() + 2.0
-        while addresses and time.monotonic() < deadline:
+        deadline = time.monotonic() + 3.0
+        while identities and time.monotonic() < deadline:
             if not scope_workspace_clients(project, stream):
                 break
             time.sleep(0.05)
         remaining = scope_workspace_clients(project, stream)
         if remaining:
-            raise RuntimeError(f"{len(remaining)} window(s) did not close; workspace remains marked open")
+            panes = ', '.join(sorted({str(c.get('class', 'window')) for c in remaining}))
+            raise RuntimeError(f'{len(remaining)} window(s) remain open ({panes}); answer any close prompts or save buffers, then retry. Pi recovery checkpoint retained')
 
-        session["openWorkspaces"] = [item for item in session["openWorkspaces"] if item != scope]
-        write_json_atomic(SESSION_PATH, session)
+        home = stream_home(project, stream) if stream else project_home(project)
+        write_json_atomic(home / 'snapshots' / 'workspace.json', recovery)
+        pending.unlink(missing_ok=True)
+        update_session_scope(session, scope, False)
+    except Exception as error:
+        if browser_attempted:
+            raise RuntimeError(str(error) + '. Project Browser may already be closed; saved recovery checkpoints are retained') from error
+        raise
     finally:
         for pidfd in stopped_processes:
             try:
@@ -1367,40 +1589,61 @@ def _close_workspace(project, session, stream=None):
 
 
 def project_has_other_open_scope(project, session, excluding):
-    return any(
-        scope != excluding and scope.get("projectId") == project["id"]
-        for scope in session["openWorkspaces"]
-    )
+    latest = load_session(read_only=True) if SESSION_PATH.exists() else session
+    if any(scope != excluding and scope.get('projectId') == project['id'] for scope in latest['openWorkspaces']):
+        return True
+    # A new sibling can map before another process refreshes its cached rows.
+    # Browser lifetime must not rely on that cache alone.
+    if excluding != project_scope(project) and live_workspace_exists(project['name']):
+        return True
+    view = load_stream_registry_view(project)
+    if view['errors']:
+        return True  # Unknown ownership cannot authorize closing shared windows.
+    return any(not s.get('archivedAt') and stream_scope(project, s) != excluding
+               and any(live_workspace_exists(n) for n in scope_workspace_names(project, s)) for s in view['streams'])
 
 
 def close_browser_workspace(project):
     name = project_browser_workspace_name(project)
     if not live_workspace_exists(name):
-        return
+        return False
     if not workspace_clients(name):
-        return
+        return False
     result = run([str(Path(__file__).with_name("project-browser")), "checkpoint-close", "--project-id", project["id"]])
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or f"Browser checkpoint failed; windows left open in {name}")
+    return True
 
 
-def close_project(project, session):
-    scope = project_scope(project)
+def close_browser_if_last_scope(project, session, scope, *, project_locked=False):
+    if not project_locked:
+        with project_workspace_lock(RUNTIME_ROOT.parent / 'arcane-authoring', project['id']):
+            return close_browser_if_last_scope(project, session, scope, project_locked=True)
     if not project_has_other_open_scope(project, session, scope):
-        close_browser_workspace(project)
-    close_workspace(project, session)
+        return close_browser_workspace(project)
+    return False
 
 
-def close_stream(project, stream, session, *, authoring_locked=False):
+def close_project(project, session, *, project_locked=False):
+    if not project_locked:
+        with project_workspace_lock(RUNTIME_ROOT.parent / 'arcane-authoring', project['id']):
+            return close_project(project, session, project_locked=True)
+    scope = project_scope(project)
+    close_workspace(project, session, before_close=lambda: close_browser_if_last_scope(project, session, scope, project_locked=True))
+
+
+def close_stream(project, stream, session, *, authoring_locked=False, project_locked=False):
     if not authoring_locked:
         with authoring_scope_lock(stream):
-            return close_stream(project, stream, session, authoring_locked=True)
+            return close_stream(project, stream, session, authoring_locked=True, project_locked=project_locked)
+    if not project_locked:
+        with project_workspace_lock(RUNTIME_ROOT.parent / 'arcane-authoring', project['id']):
+            return close_stream(project, stream, session, authoring_locked=True, project_locked=True)
     registry, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
     validate_stream_editor_workspace(DATA_ROOT, registry, project, stream)
     scope = stream_scope(project, stream)
-    if not project_has_other_open_scope(project, session, scope):
-        close_browser_workspace(project)
-    close_workspace(project, session, stream, authoring_locked=True)
+    before = lambda: close_browser_if_last_scope(project, session, scope, project_locked=True)
+    close_workspace(project, session, stream, authoring_locked=True, before_close=before)
 
 
 @contextmanager
@@ -1457,7 +1700,8 @@ def archive_project(project, registry, session):
         for stream in sorted(stream_registry['streams'], key=lambda item: item['id']):
             if not stream.get('archivedAt'):
                 locks.enter_context(authoring_scope_lock(stream))
-        return _archive_project_locked(project, registry, session, stream_registry)
+        with project_workspace_lock(RUNTIME_ROOT.parent / 'arcane-authoring', project['id']):
+            return _archive_project_locked(project, registry, session, stream_registry)
 
 
 def _archive_project_locked(project, registry, session, stream_registry):
@@ -1467,10 +1711,15 @@ def _archive_project_locked(project, registry, session, stream_registry):
     if record.get("archivedAt"):
         return
 
+    # Reject an already-busy later stream before closing any earlier sibling.
+    for stream in [None, *(s for s in stream_registry['streams'] if not s.get('archivedAt'))]:
+        if any(live_workspace_exists(n) for n in scope_workspace_names(record, stream)):
+            capture_close_snapshot(record, stream)
+            verify_editor_buffers(stream, scope_workspace_clients(record, stream))
     for stream in stream_registry["streams"]:
         if not stream.get('archivedAt'):
-            close_stream(record, stream, session, authoring_locked=True)
-    close_project(record, session)
+            close_stream(record, stream, session, authoring_locked=True, project_locked=True)
+    close_project(record, session, project_locked=True)
 
     previous_archived_at = record.get("archivedAt")
     previous_updated_at = record.get("updatedAt")
@@ -2100,7 +2349,7 @@ def run_tui():
         result = curses.wrapper(lambda screen: PickerUI(screen, registry, session).run())
         if result:
             project, launch_terminal = result
-            enter_project(project, session, launch_terminal)
+            enter_registered_project(project, session, launch_terminal)
     finally:
         release_lock()
 
@@ -2108,10 +2357,17 @@ def run_tui():
 def main():
     arguments = sys.argv[1:]
     mode = arguments[0] if arguments else None
-    noninteractive = mode in ("--create-stream", "--check-archive-stream", "--archive-stream", "--working-agents-waybar")
+    noninteractive = mode in ("--create-stream", "--check-archive-stream", "--archive-stream", "--working-agents-waybar", "--restore-main")
     try:
         if mode == "--working-agents-waybar":
             print(json.dumps(working_agents_waybar()))
+        elif mode == '--restore-main':
+            if (len(arguments) != 9 or arguments[1] != '--project-id' or arguments[3] != '--stream-id'
+                    or arguments[5] != '--requested-at' or arguments[7] != '--origin'):
+                raise ValueError('Invalid restore-main request')
+            registry, project, _streams, stream = resolve_active_stream(arguments[2], arguments[4])
+            session = reconcile_session(registry, load_session())
+            enter_registered_stream(project, stream, session, requested_at=int(arguments[6]), origin=arguments[8])
         elif mode == "--create-stream":
             if len(arguments) < 8:
                 raise ValueError("Usage: project-picker-tui --create-stream NAME --project-id UUID --scope TEXT --tasks-json JSON [--repository PATH | --no-worktree]")

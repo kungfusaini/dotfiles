@@ -24,6 +24,16 @@ window#waybar {
   padding: 0 10px;
 }
 
+/* Native CAVA frequency bands: playback-output monitor, never the microphone.
+ * Fixed-width levels and a permanent silent state keep neighbouring items still. */
+#cava {
+  font-family: Cava Compact;
+  font-size: 12px;
+  color: #00ff99;
+  min-width: 31px;
+  padding: 0;
+}
+
 #custom-working-agents.working {
   color: #e7bd63;
 }

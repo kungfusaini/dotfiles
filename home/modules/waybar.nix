@@ -1,6 +1,7 @@
 { config, micStatusWaybar, pkgs, platformProfileWaybar, ... }:
 
 let
+  compactFont = pkgs.callPackage ../packages/cava-compact-font { };
   audioOutputPicker = pkgs.writeShellApplication {
     name = "audio-output-picker";
     runtimeInputs = with pkgs; [ python3 pulseaudio wofi libnotify ];
@@ -22,6 +23,9 @@ let
       interval = 1;
       tooltip = true;
       on-click = "${config.programs.project-object.package}/bin/project-picker";
+    };
+    cava = baseWaybarConfig.cava // {
+      cava_config = "${../config/waybar/cava.conf}";
     };
     pulseaudio = baseWaybarConfig.pulseaudio // {
       on-click = "${audioOutputPicker}/bin/audio-output-picker";
@@ -65,6 +69,10 @@ let
   '';
 in
 {
+  # Register only a named icon face; do not change any default text font.
+  fonts.fontconfig.enable = true;
+  home.packages = [ compactFont ];
+
   programs.waybar = {
     enable = true;
     settings.mainBar = waybarConfig;

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 
@@ -14,6 +15,7 @@ from project_object import (  # noqa: E402
     RegistryError,
     ensure_private_directory,
     find_project,
+    merge_retained_windows,
     project_home,
     read_registry,
     read_stream_registry,
@@ -265,7 +267,25 @@ def resolve_active_project(project_id):
     return project
 
 
-def capture_project(project, stream=None):
+def require_registered_pi(workspace_pids, activity):
+    """A Pi before its first heartbeat is not an idle, ordinary terminal."""
+    known = {r['pid'] for r in activity}
+    terminals = {pid for pid in workspace_pids if type(pid) is int and pid > 0}
+    for process in Path('/proc').iterdir():
+        if not process.name.isdigit() or int(process.name) in known:
+            continue
+        try:
+            comm = (process / 'comm').read_text().strip()
+            arguments = (process / 'cmdline').read_bytes().split(b'\0')
+            is_pi = comm == 'pi' or any(a.endswith(b'/cli.js') and
+                (b'/pi-monorepo/' in a or b'/pi-coding-agent/' in a) for a in arguments)
+            if is_pi and any(process_descends_from(int(process.name), pid) for pid in terminals):
+                raise SnapshotError('Pi is still starting or its activity cannot be verified; wait before closing')
+        except (OSError, ValueError):
+            continue
+
+
+def capture_project(project, stream=None, *, allow_working=False):
     if stream:
         registry, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
         validate_stream_editor_workspace(DATA_ROOT, registry, project, stream)
@@ -305,7 +325,9 @@ def capture_project(project, stream=None):
         and {str(client.get("class", "")), str(client.get("initialClass", ""))}.isdisjoint({"project-picker", "dev.project_object.Picker"})
     ]
     workspace_activity = [record for record in activity if record["kittyPid"] in workspace_client_pids]
-    if any(record["state"] == "working" for record in workspace_activity):
+    if not allow_working:
+        require_registered_pi(workspace_client_pids, workspace_activity)
+    if not allow_working and any(record["state"] == "working" for record in workspace_activity):
         raise SnapshotError("Pi is still working in this workspace; wait for it to settle before closing")
     workspace_pi_processes = sorted(
         ({"pid": record["pid"], "startTime": record["processStartTime"]} for record in workspace_activity),
@@ -367,7 +389,7 @@ def capture_project(project, stream=None):
     }
 
 
-def save_snapshot(project, snapshot, stream=None):
+def save_snapshot(project, snapshot, stream=None, *, remember=False):
     home = stream_home(DATA_ROOT, project["id"], stream["id"]) if stream else project_home(DATA_ROOT, project["id"])
     if not home.exists():
         label = "Stream" if stream else "Project"
@@ -377,14 +399,36 @@ def save_snapshot(project, snapshot, stream=None):
         snapshots = home / "snapshots"
         ensure_private_directory(snapshots)
         target = snapshots / "workspace.json"
+        if remember and target.exists():
+            descriptor = os.open(target, os.O_RDONLY | os.O_NOFOLLOW)
+            with os.fdopen(descriptor) as handle:
+                metadata = os.fstat(handle.fileno())
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_HYPRCTL_BYTES:
+                    raise SnapshotError('Unsafe retained snapshot')
+                old = json.load(handle)
+            if (not isinstance(old, dict) or old.get('version') != SNAPSHOT_VERSION or old.get('projectId') != project['id']
+                    or old.get('streamId') != (stream['id'] if stream else None)
+                    or not isinstance(old.get('windows'), list) or not all(isinstance(w, dict) for w in old['windows'])):
+                raise SnapshotError('Retained snapshot scope changed')
+            # Navigation remembers conversations, including during working turns.
+            # Never erase retained role sessions merely because a pane is absent
+            # or its new agent has not published activity yet. Close safety uses
+            # independent strict --check-only captures, not this remembered state.
+            main = stream_workspace_name(project['name'], stream['name']) if stream else project['name']
+            snapshot = {**snapshot, 'windows': merge_retained_windows(old['windows'], snapshot['windows'], main)}
+        if len(json.dumps(snapshot).encode()) > MAX_HYPRCTL_BYTES:
+            raise SnapshotError('Remembered snapshot is too large; previous snapshot left untouched')
         write_json_atomic(target, snapshot)
         return target
-    except (OSError, RegistryError) as error:
+    except (OSError, RegistryError, ValueError, TypeError) as error:
         raise SnapshotError(f"Cannot save workspace snapshot: {error}") from error
 
 
 def main():
     parser = argparse.ArgumentParser(description="Capture a read-only snapshot of a Project Object workspace")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check-only', action='store_true', help='Validate/capture JSON without replacing the retained restoration snapshot')
+    mode.add_argument('--remember', action='store_true', help='Remember conversations during navigation, including working agents; NOT a close-safety check')
     parser.add_argument("--project-id", help="canonical project UUID; defaults to PROJECT_OBJECT_ID or the active workspace")
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--project-scope", action="store_true", help="capture the project workspace and ignore inherited stream context")
@@ -402,7 +446,8 @@ def main():
                 raise SnapshotError(str(error)) from error
             if not stream:
                 raise SnapshotError(f"No active stream found for {stream_id}")
-        target = save_snapshot(project, capture_project(project, stream), stream)
+        snapshot = capture_project(project, stream, allow_working=arguments.remember)
+        target = json.dumps(snapshot) if arguments.check_only else save_snapshot(project, snapshot, stream, remember=arguments.remember)
     except SnapshotError as error:
         raise SystemExit(f"project-snapshot: {error}") from error
     print(target)
