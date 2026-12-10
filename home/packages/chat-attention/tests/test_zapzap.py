@@ -202,16 +202,30 @@ class ReaderTests(unittest.TestCase):
         with patch.object(a, "probe_slack", return_value=a.Sample()), patch.object(a, "probe_zapzap", return_value=a.Sample(source="native unknown")):
             self.assertIsNone(a.probe(clients, 10)["whatsapp"].attention)
 
-    def test_reader_calls_unique_owner_without_refreshing_age(self):
+    def test_reader_refreshes_observation_but_retains_native_update_age(self):
         clients = [{"class": "com.rtosta.zapzap", "pid": os.getpid()}]
         responses = [{"data": [":1.9"]}, {"data": [json.dumps({"version": 1, "count": 2, "observed_at": 10})]}]
         with patch.object(a, "command_json", side_effect=responses) as call, patch.object(a, "sender_pid", return_value=os.getpid()), patch.object(a.time, "monotonic", return_value=100):
             sample = a.probe_zapzap(clients, 105)
-            self.assertEqual(sample.at, 10)
+            self.assertEqual(sample.at, 100)
+            self.assertEqual(sample.native_update_at, 10)
             self.assertIn(":1.9", call.call_args.args[0])
             self.assertNotIn(a.ZAPZAP_SERVICE, call.call_args.args[0])
             self.assertEqual(call.call_args.args[1], 105)
-            self.assertEqual(a.render({"whatsapp": sample}, 100)["apps"]["whatsapp"]["state"], "stale")
+            self.assertEqual(a.render({"whatsapp": sample}, 100)["apps"]["whatsapp"]["state"], "attention")
+            self.assertEqual(a.render({"whatsapp": sample}, 161)["apps"]["whatsapp"]["state"], "stale")
+
+    def test_quiet_live_count_remains_known_and_failed_read_becomes_unknown(self):
+        clients = [{"class": "com.rtosta.zapzap", "pid": os.getpid()}]
+        values = [{"data": [":1.9"]}, {"data": [json.dumps({"version": 1, "count": 0, "observed_at": 10})]}]
+        with patch.object(a, "command_json", side_effect=values), patch.object(a, "sender_pid", return_value=os.getpid()), patch.object(a.time, "monotonic", return_value=10000):
+            sample = a.probe_zapzap(clients)
+            self.assertIs(sample.attention, False)
+            self.assertEqual(sample.at, 10000)
+            self.assertEqual(sample.native_update_at, 10)
+        with patch.object(a, "command_json", side_effect=[{"data": [":1.9"]}, None]), patch.object(a, "sender_pid", return_value=os.getpid()):
+            self.assertIsNone(a.probe_zapzap(clients).attention)
+        self.assertIsNone(a.probe_zapzap([]))
 
     def test_owner_mismatch_no_app_method_call(self):
         clients = [{"class": "com.rtosta.zapzap", "pid": os.getpid()}]

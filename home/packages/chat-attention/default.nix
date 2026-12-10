@@ -1,6 +1,7 @@
 { lib, stdenvNoCC, makeWrapper, python3, systemd, dbus, hyprland, nodejs, callPackage }:
 let
-  testPython = python3.withPackages (ps: [ ps.dbus-next ps.pyqt6 ]);
+  runtimePython = python3.withPackages (ps: [ ps.dbus-python ]);
+  testPython = python3.withPackages (ps: [ ps.dbus-next ps.pyqt6 ps.dbus-python ]);
   teamsAttention = callPackage ./teams-package.nix { };
 in
 stdenvNoCC.mkDerivation {
@@ -24,9 +25,9 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/bin" "$out/lib/chat-attention" "$out/share/doc/chat-attention"
-    cp attention.py "$out/lib/chat-attention/attention.py"
+    cp attention.py native_bus.py "$out/lib/chat-attention/"
     cp README.md "$out/share/doc/chat-attention/README.md"
-    makeWrapper ${python3}/bin/python3 "$out/bin/chat-attention-prototype" \
+    makeWrapper ${runtimePython}/bin/python3 "$out/bin/chat-attention-prototype" \
       --add-flags "$out/lib/chat-attention/attention.py" \
       --prefix PATH : ${lib.makeBinPath [ systemd hyprland ]}
     runHook postInstall

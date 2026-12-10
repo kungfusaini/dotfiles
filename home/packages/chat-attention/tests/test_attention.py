@@ -230,6 +230,27 @@ class ProviderTests(unittest.TestCase):
         with patch.object(a, "probe_slack", return_value=a.Sample()), patch.object(a, "probe_zapzap", return_value=None):
             self.assertNotIn(secret, json.dumps(a.render(a.probe(clients, 10), 10)))
 
+    def test_live_waybar_mode_has_one_icon_and_a_shared_deadline(self):
+        values = {app: a.Sample(n, n > 0, "synthetic", 100) for app, n in zip(a.APPS, (2, 0, 1))}
+        with patch.object(a.time, "monotonic", return_value=100), patch.object(a, "open_native_bus") as connection, patch.object(a, "windows", return_value=[]) as windows, patch.object(a, "probe", return_value=values) as probe, patch.object(sys, "argv", ["attention", "--waybar"]), patch("builtins.print") as output:
+            self.assertEqual(a.main(), 0)
+            result = json.loads(output.call_args.args[0])
+            self.assertEqual(result["text"], "3")  # Waybar supplies the single icon.
+            self.assertIn("WhatsApp: 2", result["tooltip"])
+            self.assertTrue(result["complete"])
+            windows.assert_called_once_with(102)
+            self.assertEqual(probe.call_args.args[2], 102)
+            connection.return_value.close.assert_called_once()
+            self.assertIsNone(a._NATIVE_BUS)
+
+    def test_waybar_bus_failure_is_unknown_without_private_error_text(self):
+        with patch.object(a, "open_native_bus", side_effect=RuntimeError("PRIVATE-ERROR")):
+            result = a.waybar_snapshot(60)
+        self.assertEqual(result["text"], "?")
+        self.assertFalse(result["complete"])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertIsNone(a._NATIVE_BUS)
+
     def test_demo_is_desktop_independent(self):
         with patch.object(a, "windows", side_effect=AssertionError("desktop access")), patch.object(sys, "argv", ["attention", "--demo"]), patch("builtins.print") as output:
             self.assertEqual(a.main(), 0)

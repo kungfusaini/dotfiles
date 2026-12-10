@@ -1,7 +1,17 @@
-{ config, micStatusWaybar, pkgs, platformProfileWaybar, ... }:
+{ config, osConfig, micStatusWaybar, pkgs, platformProfileWaybar, ... }:
 
 let
   compactFont = pkgs.callPackage ../packages/cava-compact-font { };
+  chatAttention = pkgs.callPackage ../packages/chat-attention {
+    hyprland = osConfig.programs.hyprland.package;
+  };
+  chatWaybarExec = pkgs.writeShellScript "chat-attention-waybar" ''
+    # Bound connection setup as well as individual queries. Never leave an old
+    # positive badge painted just because the session bus stopped responding.
+    if ! ${pkgs.coreutils}/bin/timeout 3 ${chatAttention}/bin/chat-attention-prototype --waybar; then
+      printf '%s\n' '{"text":"?","tooltip":"Chat attention unavailable","class":"unknown"}'
+    fi
+  '';
   audioOutputPicker = pkgs.writeShellApplication {
     name = "audio-output-picker";
     runtimeInputs = with pkgs; [ python3 pulseaudio wofi libnotify ];
@@ -16,7 +26,18 @@ let
   };
   baseWaybarConfig = builtins.fromJSON (builtins.readFile ../config/waybar/config);
   waybarConfig = baseWaybarConfig // {
-    "modules-right" = [ "custom/working-agents" ] ++ baseWaybarConfig."modules-right";
+    "modules-right" = [ "custom/working-agents" ] ++ (map
+      (module: if module == "tray" then "custom/chat-attention" else module)
+      baseWaybarConfig."modules-right");
+    "custom/chat-attention" = {
+      exec = "${chatWaybarExec}";
+      return-type = "json";
+      format = " {}";
+      interval = 3;
+      tooltip = true;
+      exec-on-event = false;
+      on-click = ''${osConfig.programs.hyprland.package}/bin/hyprctl eval 'hl.dsp.focus({workspace="name:comms"})' '';
+    };
     "custom/working-agents" = {
       exec = "${config.programs.project-object.package}/bin/project-picker-tui --working-agents-waybar";
       return-type = "json";
@@ -75,7 +96,26 @@ in
 
   programs.waybar = {
     enable = true;
-    settings.mainBar = waybarConfig;
+    settings = {
+      mainBar = waybarConfig;
+      # Keep Waybar's standard SNI watcher/host alive, without painting icons,
+      # reserving desktop space or accepting input. Removing the tray entirely
+      # would remove the protocol that Slack/Teams use to expose their badges.
+      trayHost = {
+        name = "chat-tray-host";
+        mode = "invisible";
+        position = "bottom";
+        layer = "bottom";
+        height = 1;
+        width = 1;
+        exclusive = false;
+        passthrough = true;
+        ipc = false;
+        on-sigusr1 = "noop";
+        modules-left = [ "tray" ];
+        tray = baseWaybarConfig.tray;
+      };
+    };
     style = ../config/waybar/style.css;
   };
 

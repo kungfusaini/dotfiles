@@ -20,7 +20,7 @@ window#waybar {
   color: #00ff99;
 }
 
-#window, #clock, #tray, #backlight, #pulseaudio, #network, #battery, #custom-battery, #custom-wshowkeys, #custom-dnd, #custom-mic-status, #custom-tablet-mode, #custom-platform-profile, #custom-current-workspace, #custom-workspace-tabs, #custom-working-agents {
+#window, #clock, #tray, #backlight, #pulseaudio, #network, #battery, #custom-battery, #custom-wshowkeys, #custom-dnd, #custom-mic-status, #custom-tablet-mode, #custom-platform-profile, #custom-current-workspace, #custom-workspace-tabs, #custom-working-agents, #custom-chat-attention {
   padding: 0 10px;
 }
 
@@ -32,6 +32,14 @@ window#waybar {
   color: #00ff99;
   min-width: 31px;
   padding: 0;
+}
+
+#custom-chat-attention.attention {
+  color: #74d3ae;
+}
+
+#custom-chat-attention.unknown {
+  color: #ffcc66;
 }
 
 #custom-working-agents.working {

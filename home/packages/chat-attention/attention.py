@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Isolated, read-only chat badge experiment. Never a notification collector."""
+"""Read-only native chat badge snapshots. Never a notification collector."""
 import argparse
 from dataclasses import dataclass
 import json
@@ -20,6 +20,7 @@ ZAPZAP_PATH = "/dev/sumeet/ChatAttention/ZapZap"
 ZAPZAP_INTERFACE = "dev.sumeet.ChatAttention1"
 INTERFACE = "com.canonical.Unity.LauncherEntry"
 MATCH = f"type='signal',interface='{INTERFACE}',member='Update',arg0='application://teams-for-linux.desktop'"
+_NATIVE_BUS = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class Sample:
     source: str = "unavailable"
     at: float = 0.0
     owner: tuple | None = None
+    native_update_at: float | None = None
 
     def __post_init__(self):
         if self.count is not None:
@@ -40,6 +42,10 @@ class Sample:
             raise ValueError("invalid attention state")
         if not math.isfinite(self.at) or self.at < 0:
             raise ValueError("invalid observation time")
+        if self.native_update_at is not None and (
+                type(self.native_update_at) not in (int, float)
+                or not math.isfinite(self.native_update_at) or not 0 <= self.native_update_at <= self.at):
+            raise ValueError("invalid native update time")
 
 
 def render(samples, now, ttl=60):
@@ -86,7 +92,22 @@ def command_json(argv, deadline=None):
         return None
 
 
+def bus_call(service, path, interface, member, signature='', args=(), deadline=None):
+    if _NATIVE_BUS is not None:
+        data = _NATIVE_BUS.call(service, path, interface, member, signature, args, deadline)
+        return {"data": data} if data is not None else None
+    argv = ["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short", "call",
+            service, path, interface, member]
+    if signature:
+        argv += [signature, *args]
+    return command_json(argv, deadline)
+
+
 def bus_property(service, path, interface, prop, deadline=None):
+    if _NATIVE_BUS is not None:
+        values = _NATIVE_BUS.call(service, path, "org.freedesktop.DBus.Properties", "Get", "ss",
+                                  (interface, prop), deadline)
+        return values[0] if values is not None and len(values) == 1 else None
     result = command_json(["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short",
                            "get-property", service, path, interface, prop], deadline)
     return result.get("data") if isinstance(result, dict) else None
@@ -95,9 +116,8 @@ def bus_property(service, path, interface, prop, deadline=None):
 def sender_pid(sender, deadline=None):
     if not isinstance(sender, str) or not re.fullmatch(r":\d+\.\d+", sender):
         return None
-    result = command_json(["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short", "call",
-                           "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                           "GetConnectionUnixProcessID", "s", sender], deadline)
+    result = bus_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                      "GetConnectionUnixProcessID", "s", (sender,), deadline)
     data = result.get("data") if isinstance(result, dict) else None
     return data[0] if isinstance(data, list) and len(data) == 1 and type(data[0]) is int else None
 
@@ -167,13 +187,17 @@ def probe_slack(clients, now, deadline=None):
             if (app_id.lower() not in ("slack", "slack-client")
                     and not re.fullmatch(r"Slack_status_icon_[1-9][0-9]{0,8}", app_id)):
                 continue
+            found.append(Sample(source="Slack native tray badge unavailable"))
             tip = bus_property(service, path, "org.kde.StatusNotifierItem", "ToolTip", deadline)
+            observed_at = time.monotonic()
+            if process_identity(identity[0]) != identity:
+                continue
             if isinstance(tip, list) and len(tip) == 4:
-                parsed = [slack_tooltip(text, now, identity) for text in tip[2:]
+                parsed = [slack_tooltip(text, observed_at, identity) for text in tip[2:]
                           if isinstance(text, str)]
                 known = [sample for sample in parsed if sample.attention is not None]
                 if known and len({(sample.count, sample.attention) for sample in known}) == 1:
-                    found.append(known[0])
+                    found[-1] = known[0]
         if len(found) == 1:
             return found[0]
     return Sample(source="Slack does not expose a recognized tray badge here")
@@ -189,16 +213,18 @@ def zapzap_snapshot(value, now, owner):
         return Sample(source="ZapZap has not observed every enabled account")
     if type(at) not in (int, float) or not math.isfinite(at) or not 0 <= at <= now:
         return Sample(source="ZapZap badge timestamp unavailable")
-    return Sample(count, count > 0, "ZapZap native aggregate snapshot", at, owner)
+    # A successful synchronous read is a fresh observation of the app's current
+    # badge. The last native update can be old simply because nothing changed.
+    # Preserve its age separately; never refresh a failed/unavailable source.
+    return Sample(count, count > 0, "ZapZap native aggregate snapshot", now, owner, at)
 
 
 def probe_zapzap(clients, deadline=None):
     current = owners(clients, "whatsapp")
     if not current:
         return None
-    result = command_json(["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short", "call",
-                           "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-                           "GetNameOwner", "s", ZAPZAP_SERVICE], deadline)
+    result = bus_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                      "GetNameOwner", "s", (ZAPZAP_SERVICE,), deadline)
     data = result.get("data") if isinstance(result, dict) else None
     if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], str):
         return None  # Existing unmodified app: permit the legacy dot fallback.
@@ -207,8 +233,7 @@ def probe_zapzap(clients, deadline=None):
     if owner is None or owner not in current:
         return Sample(source="ZapZap badge owner unavailable")
     # Call the verified unique owner, not a name that might change mid-query.
-    result = command_json(["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short", "call",
-                           service, ZAPZAP_PATH, ZAPZAP_INTERFACE, "Snapshot"], deadline)
+    result = bus_call(service, ZAPZAP_PATH, ZAPZAP_INTERFACE, "Snapshot", deadline=deadline)
     data = result.get("data") if isinstance(result, dict) else None
     if (not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], str)
             or len(data[0]) > 1024 or process_identity(owner[0]) != owner):
@@ -256,6 +281,8 @@ def probe_teams(clients, now, deadline=None):
         found.append(Sample(source="Teams native tray has no explicit numeric badge"))
         tip = bus_property(service, path, "org.kde.StatusNotifierItem", "ToolTip", deadline)
         observed_at = time.monotonic()
+        if process_identity(owner[0]) != owner:
+            continue
         if isinstance(tip, list) and len(tip) == 4:
             parsed = [teams_tooltip(text, observed_at, owner) for text in tip[2:] if isinstance(text, str)]
             known = [sample for sample in parsed if sample.attention is not None]
@@ -409,11 +436,38 @@ def watch(seconds, ttl):
         monitor.stdout.close()
 
 
+def open_native_bus():
+    from native_bus import ReadOnlyBus
+    return ReadOnlyBus()
+
+
+def waybar_snapshot(ttl):
+    global _NATIVE_BUS
+    deadline = time.monotonic() + 2
+    try:
+        _NATIVE_BUS = open_native_bus()
+        result = render(probe(windows(deadline), time.monotonic(), deadline), time.monotonic(), ttl)
+    except Exception:
+        result = render({app: Sample(source="Native badge bus unavailable") for app in APPS}, time.monotonic(), ttl)
+    finally:
+        if _NATIVE_BUS is not None:
+            try:
+                _NATIVE_BUS.close()
+            except Exception:
+                pass
+        _NATIVE_BUS = None
+    result["text"] = result["text"].removeprefix("💬 ")
+    result["tooltip"] = "\n".join(["Chat attention", *result["tooltip"].splitlines()[1:],
+                                     "Native app badges, not individual messages."])
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--demo", action="store_true", help="synthetic counts only; no desktop access")
     modes.add_argument("--snapshot", action="store_true", help="read-only native badge probe")
+    modes.add_argument("--waybar", action="store_true", help="bounded current snapshot for the live bar")
     modes.add_argument("--watch", type=int, metavar="SECONDS", help="passive Teams badge probe, 1–60 seconds")
     parser.add_argument("--ttl", type=int, default=60, help="observation freshness limit, 1–300 seconds")
     args = parser.parse_args()
@@ -425,6 +479,8 @@ def main():
               for app, count in zip(APPS, (3, 2, 1))}, args.ttl)
     elif args.snapshot:
         emit(probe(windows(), now), args.ttl)
+    elif args.waybar:
+        print(json.dumps(waybar_snapshot(args.ttl)), flush=True)
     else:
         return watch(args.watch, args.ttl)
     return 0

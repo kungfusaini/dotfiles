@@ -1,16 +1,21 @@
-# Shared chat attention — isolated prototype
+# Shared chat attention
 
-This is **not enabled** in Home Manager, Waybar or session startup. It changes
-no notification policy, app configuration, window focus or read status. Do not
-add it to the live bar until provider coverage and semantics are accepted.
+Home Manager's Waybar integration displays one combined chat badge in place of
+visible application tray icons. Hover shows the per-app native badge values;
+click focuses the existing `comms` workspace, without launching apps or selecting
+a conversation. The counter itself never changes notification policy, app
+configuration, focus or read status. All sources remain count-only.
 
 ## Run the immutable package
 
 Build with the repository's pinned nixpkgs `callPackage` and its Hyprland package.
 The build runs unit tests and a real **private D-Bus** synthetic signal test.
-No graphical test or real app is started. The runtime uses the existing systemd
-`busctl` rather than adding a D-Bus runtime library or account API dependency.
-The existing repository test dependency `dbus-next` is used only as a synthetic
+No graphical test or real app is started by this package build. Live bar mode
+uses one synchronous `dbus-python` connection per refresh instead of spawning
+`busctl` for every property; diagnostics retain the existing CLI backend. Every
+query disables service auto-activation and uses the remaining query deadline.
+There is no extra daemon or account API dependency. The existing repository
+test dependency `dbus-next` is used only as a synthetic
 sender in the private-bus integration test. PyQt6 is also test-only here: a
 QCoreApplication (no GUI or profile) proves the native ZapZap publisher and
 prototype reader together on a private bus. ZapZap itself already includes Qt
@@ -19,11 +24,18 @@ D-Bus; its optional hook adds no runtime package dependency.
 ```
 /path/to/package/bin/chat-attention-prototype --demo
 /path/to/package/bin/chat-attention-prototype --snapshot
+/path/to/package/bin/chat-attention-prototype --waybar
 /path/to/package/bin/chat-attention-prototype --watch 10
 ```
 
 - `--demo`: synthetic WhatsApp 3, Slack 2, Teams 1 → `💬 6`. No desktop access.
-- `--snapshot`: reads compositor metadata and recognized Slack tray badge state.
+- `--snapshot`: reads compositor metadata and current native badge snapshots.
+- `--waybar`: the same read-only sources under one two-second total query budget,
+  with a compact icon-free JSON label (Waybar supplies the single chat icon).
+  The production shell wrapper also imposes a three-second hard cap, including
+  session-bus connection setup, and emits unknown on timeout/failure.
+  Waybar polls every three seconds; failed/closed/restarting providers stay
+  unknown rather than zero. No event monitor or persistent cache is required.
 - `--watch SECONDS`: bounded 1–60-second, passive Teams badge subscription plus
   fresh snapshots. No app activation, signal emission, notification subscription,
   message fetching, app restart or read/clear action. It exits and removes its
@@ -57,14 +69,37 @@ synchronization still need controlled verification.
 | `💬 0` | Every app explicitly reports fresh clear/zero state. |
 
 A missing/closed/unmapped app, missing API, failed bus/compositor query, unknown
-localization or expired observation is unknown, not zero. TTL measures the age
-of an observation, **not server connectivity or cross-device synchronization**.
-Passive badge broadcasts do not supply an initial snapshot or heartbeat. A
-quiet Teams badge therefore becomes stale after the TTL even if its last value
-may remain correct. Queued events retain their busctl reception timestamp;
-missing or future timestamps are rejected rather than inventing freshness. That's conservative on purpose, not a solved production
-freshness protocol. No persistence/automatic reconnect is attempted by this
-bounded prototype; a failed subscription produces unknown state and exits.
+localization or expired cached observation is unknown, not zero. A successful
+synchronous snapshot is a **current observation of the app's own badge**, even
+when that badge has not changed for hours. All three native sources follow this
+rule. In particular, ZapZap's last native update timestamp remains validated and
+retained separately; it is not confused with the time of a successful read.
+Failed reads never refresh a previous observation, and live-bar mode has no
+persistent fallback cache. App/PID/start identity is checked on each poll.
+
+This is not a claim of server connectivity or phone synchronization: an app's
+own badge can lag a disconnected service. TTL applies to observations that are
+not re-read, including optional change-only broadcasts in diagnostic `--watch`.
+Queued events retain their reception timestamp; missing/future timestamps are
+rejected. The bounded diagnostic watcher has no automatic reconnect; a failed
+event subscription exits without erasing independent valid native evidence.
+
+## Background tray host
+
+Waybar's normal tray module also owns the session's StatusNotifierWatcher/Host.
+Deleting it outright would break the data path used by Slack and Teams. A
+second named bar, `chat-tray-host`, therefore instantiates only that existing
+module in native `invisible` mode: opacity zero, input passthrough, exclusive
+zone zero, no IPC and no SIGUSR1 visibility toggle. It has no visible icon or
+reserved space. This reuses Waybar instead of adding a custom tray daemon.
+The main visible bar contains `custom/chat-attention`, not `tray`; all other
+module order, spacing and behavior are preserved. The opt-in
+`tests/chat-attention.nix` harness runs real Waybar inside `private-x11-run` with
+an activation-free private bus, compositor and synthetic apps. It verifies
+counts/clear/dot/unavailable/recovery, invisible-host pixels, zero exclusive
+space, empty input region, an unresponsive-bus timeout and reload without
+restarting the synthetic apps. Notification modes still
+control popups, not native app badges (as with the previous ordinary tray).
 
 ## Provider boundaries
 
@@ -81,9 +116,10 @@ The optional session-bus service `dev.sumeet.ChatAttention.ZapZap` exports only
 `dev.sumeet.ChatAttention1`. Its string result contains exactly `version`,
 `count`, and `observed_at` (monotonic time). The reader resolves a unique bus
 owner and verifies its PID/start time against a mapped ZapZap window before
-calling it, with no service activation. It uses the oldest account observation
-rather than refreshing age at every query. It does not replace an existing
-service owner. Registration/read failures remain unavailable.
+calling it, with no service activation. The publisher retains the oldest
+account update timestamp, and the reader records the successful snapshot time
+separately. It does not replace an existing service owner. Registration/read
+failures remain unavailable.
 
 Startup and newly enabled accounts are unknown until each enabled active page
 has actually reported a native numeric count. Reload start, failed load,
@@ -91,7 +127,8 @@ renderer crash, page replacement and shutdown invalidate observations. Empty
 or partially initialized account sets are not zero. An explicit native zero
 can clear a previously observed badge; **this is an app badge value, not proof
 of login, server connectivity or phone-read synchronization**. No heartbeat
-pretends to refresh unchanged data; old observations still expire conservatively.
+rewrites the publisher's original native timestamp; fresh direct reads simply
+observe that the app still reports its same current badge.
 
 The managed hook loads at ZapZap startup; deployment does not hot-patch a
 running app. Current activation evidence belongs in the scoped working records.
@@ -162,12 +199,13 @@ native snapshot evidence; the bounded watcher still exits on subscription error.
 - Reading WhatsApp on a phone clears ZapZap's badge, and how promptly.
 - Whether WhatsApp's title count counts messages, conversations or filtered items.
 - Recovery of Slack badges if its native tray registration disappears again.
-- Robust production initial state, disconnected/login detection and freshness.
+- Cross-service disconnected/login detection beyond the app's own reported badge.
+- Native counts from apps hidden to tray without a mapped compositor window.
 
 Any live arrival/read checks need coordinated approval. Do not send messages,
 mark conversations read, restart apps or expose private content as an automatic
-test. Notification-centre choice and removal of the ordinary tray are separate
-changes; neither is part of this prototype.
+test. Notification-centre replacement remains separate. Visible tray icons are
+hidden by the approved integration, but the native protocol host is retained.
 
 ## Source evidence
 
@@ -178,3 +216,5 @@ changes; neither is part of this prototype.
 - [Teams title observer](https://github.com/IsmaelMartinez/teams-for-linux/blob/v2.22.0/app/browser/tools/mutationTitle.js)
 - [Teams Linux badge handler](https://github.com/IsmaelMartinez/teams-for-linux/blob/v2.22.0/app/index.js)
 - [Teams badge semantics](https://support.microsoft.com/en-us/teams/notifications-settings/catch-up-with-and-manage-badge-count-activity-in-microsoft-teams)
+- [D-Bus non-activating method messages](https://dbus.freedesktop.org/doc/dbus-python/dbus.lowlevel.html#dbus.lowlevel.Message.set_auto_start)
+- [D-Bus bounded synchronous calls](https://dbus.freedesktop.org/doc/dbus-python/dbus.connection.html#dbus.connection.Connection.send_message_with_reply_and_block)
