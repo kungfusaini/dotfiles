@@ -153,10 +153,10 @@ in
         (bind "SUPER + F23" ''hl.dsp.exec_cmd(terminal .. " -e pi")'' { })
         (bind "SUPER + J" ''hl.dsp.layout("togglesplit")'' { })
         (bind "SUPER + L" ''hl.dsp.focus({workspace="previous"})'' { })
-        (bind "SUPER + left" ''hl.dsp.focus({direction="left"})'' { })
-        (bind "SUPER + right" ''hl.dsp.focus({direction="right"})'' { })
-        (bind "SUPER + up" ''hl.dsp.focus({direction="up"})'' { })
-        (bind "SUPER + down" ''hl.dsp.focus({direction="down"})'' { })
+        # Laptop playback cluster; keep plain navigation keys available to apps.
+        (exec "SUPER + Prior" "playerctl previous")
+        (exec "SUPER + up" "playerctl play-pause")
+        (exec "SUPER + Next" "playerctl next")
       ] ++ (map (i: bind "SUPER + ${toString (lib.mod i 10)}" "hl.dsp.focus({workspace=${toString i}})" { }) (lib.range 1 10))
         ++ (map (i: bind "SUPER + SHIFT + ${toString (lib.mod i 10)}" "hl.dsp.window.move({workspace=${toString i}})" { }) (lib.range 1 10)) ++ [
         (bind "SUPER + S" ''hl.dsp.workspace.toggle_special("magic")'' { })
