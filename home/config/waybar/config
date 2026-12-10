@@ -80,7 +80,8 @@
   },
 
   "network": {
-    "format-wifi": " {essid}",
+    "format-wifi": "",
+    "tooltip-format-wifi": "{essid}",
     "format-ethernet": "󰈀 wired",
     "format-disconnected": "󰖪 offline",
     "on-click": "kitty -e nmtui"
