@@ -15,6 +15,9 @@ import time
 APPS = ("whatsapp", "slack", "teams")
 LABELS = {"whatsapp": "WhatsApp", "slack": "Slack", "teams": "Teams"}
 CLASSES = {"com.rtosta.zapzap": "whatsapp", "slack": "slack", "teams-for-linux": "teams"}
+ZAPZAP_SERVICE = "dev.sumeet.ChatAttention.ZapZap"
+ZAPZAP_PATH = "/dev/sumeet/ChatAttention/ZapZap"
+ZAPZAP_INTERFACE = "dev.sumeet.ChatAttention1"
 INTERFACE = "com.canonical.Unity.LauncherEntry"
 MATCH = f"type='signal',interface='{INTERFACE}',member='Update',arg0='application://teams-for-linux.desktop'"
 
@@ -173,9 +176,53 @@ def probe_slack(clients, now, deadline=None):
     return Sample(source="Slack does not expose a recognized tray badge here")
 
 
+def zapzap_snapshot(value, now, owner):
+    if not isinstance(value, dict) or set(value) != {"version", "count", "observed_at"}:
+        return Sample(source="ZapZap badge snapshot unavailable")
+    count, at = value["count"], value["observed_at"]
+    if type(value["version"]) is not int or value["version"] != 1:
+        return Sample(source="ZapZap badge schema unsupported")
+    if type(count) is not int or not 0 <= count <= 9999:
+        return Sample(source="ZapZap has not observed every enabled account")
+    if type(at) not in (int, float) or not math.isfinite(at) or not 0 <= at <= now:
+        return Sample(source="ZapZap badge timestamp unavailable")
+    return Sample(count, count > 0, "ZapZap native aggregate snapshot", at, owner)
+
+
+def probe_zapzap(clients, deadline=None):
+    current = owners(clients, "whatsapp")
+    if not current:
+        return None
+    result = command_json(["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short", "call",
+                           "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                           "GetNameOwner", "s", ZAPZAP_SERVICE], deadline)
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], str):
+        return None  # Existing unmodified app: permit the legacy dot fallback.
+    service = data[0]
+    owner = process_identity(sender_pid(service, deadline))
+    if owner is None or owner not in current:
+        return Sample(source="ZapZap badge owner unavailable")
+    # Call the verified unique owner, not a name that might change mid-query.
+    result = command_json(["busctl", "--user", "--auto-start=no", "--timeout=1", "--json=short", "call",
+                           service, ZAPZAP_PATH, ZAPZAP_INTERFACE, "Snapshot"], deadline)
+    data = result.get("data") if isinstance(result, dict) else None
+    if (not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], str)
+            or len(data[0]) > 1024 or process_identity(owner[0]) != owner):
+        return Sample(source="ZapZap badge snapshot unavailable")
+    try:
+        return zapzap_snapshot(json.loads(data[0]), time.monotonic(), owner)
+    except (ValueError, TypeError):
+        return Sample(source="ZapZap badge snapshot unavailable")
+
+
 def probe(clients, now, deadline=None):
     result = {"slack": probe_slack(clients, now, deadline),
               "teams": Sample(source="Waiting for a verified Teams badge event")}
+    native = probe_zapzap(clients, deadline)
+    if native is not None:
+        result["whatsapp"] = native
+        return result
     whatsapps = [c for c in clients if CLASSES.get(str(c.get("class", "")).lower()) == "whatsapp"]
     # Our installed hook publishes only a dot. An unmarked title is deliberately
     # NOT evidence of a healthy synchronized zero (offline/login states exist).

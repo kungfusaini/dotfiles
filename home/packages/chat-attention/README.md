@@ -11,7 +11,10 @@ The build runs unit tests and a real **private D-Bus** synthetic signal test.
 No graphical test or real app is started. The runtime uses the existing systemd
 `busctl` rather than adding a D-Bus runtime library or account API dependency.
 The existing repository test dependency `dbus-next` is used only as a synthetic
-sender in the private-bus integration test.
+sender in the private-bus integration test. PyQt6 is also test-only here: a
+QCoreApplication (no GUI or profile) proves the native ZapZap publisher and
+prototype reader together on a private bus. ZapZap itself already includes Qt
+D-Bus; its optional hook adds no runtime package dependency.
 
 ```
 /path/to/package/bin/chat-attention-prototype --demo
@@ -33,7 +36,8 @@ Every line is JSON. `text`, `tooltip` and `class` are Waybar-shaped; additional
 No histories, raw events, raw titles, arbitrary tooltips or message bodies are
 written to disk. Keep diagnostic samples count-only. Compositor titles are
 examined transiently only for the exact pre-existing aggregate ZapZap marker.
-The CLI does not dump arbitrary upstream output on errors.
+The CLI does not dump arbitrary upstream output on errors. The new ZapZap
+publisher never exports raw page metadata at all.
 
 ## Badge contract
 
@@ -66,11 +70,34 @@ bounded prototype; a failed subscription produces unknown state and exits.
 
 ### ZapZap 7.4.4
 
-The installed local title hook exposes `WhatsApp (*)` but intentionally hides the
-internal number. This prototype can report a dot from that exact marker. Plain
-`WhatsApp`, a login/offline title or no window is **not** assumed to mean a healthy
-synchronized zero. No hook edits, web injection, account access or upgrades.
-A future approved adapter could publish the already computed aggregate count.
+The approved follow-on adds `zapzap_attention.py` beside the existing title
+hook in `home/config/hypr/zapzap-whatsapp-title/`. It observes the existing
+numeric page signals after the native button handler, without reading titles,
+page bodies, account names or message content. Original title/tray behavior
+remains unchanged. No WebEngine injection, accounts API, history or files.
+
+The optional session-bus service `dev.sumeet.ChatAttention.ZapZap` exports only
+`Snapshot()` on `/dev/sumeet/ChatAttention/ZapZap`, interface
+`dev.sumeet.ChatAttention1`. Its string result contains exactly `version`,
+`count`, and `observed_at` (monotonic time). The reader resolves a unique bus
+owner and verifies its PID/start time against a mapped ZapZap window before
+calling it, with no service activation. It uses the oldest account observation
+rather than refreshing age at every query. It does not replace an existing
+service owner. Registration/read failures remain unavailable.
+
+Startup and newly enabled accounts are unknown until each enabled active page
+has actually reported a native numeric count. Reload start, failed load,
+renderer crash, page replacement and shutdown invalidate observations. Empty
+or partially initialized account sets are not zero. An explicit native zero
+can clear a previously observed badge; **this is an app badge value, not proof
+of login, server connectivity or phone-read synchronization**. No heartbeat
+pretends to refresh unchanged data; old observations still expire conservatively.
+
+The hook is not yet deployed and the running app has not been restarted. With
+an unmodified app, the existing exact `WhatsApp (*)` marker remains a dot-only
+fallback. Plain `WhatsApp`, a login/offline title or no window is not assumed
+zero. Enabling the hook in the live app and native read/phone checks require
+coordinated approval.
 
 ### Slack 4.49.89
 
@@ -106,7 +133,8 @@ No broadcast observed means unknown—not a fabricated initial zero.
 
 ## Still not proven
 
-- Native positive-to-zero transitions for each installed app.
+- Native positive-to-zero transitions for each installed app (synthetic ZapZap
+  transitions and real Qt D-Bus transport are tested, not real WhatsApp activity).
 - Reading WhatsApp on a phone clears ZapZap's badge, and how promptly.
 - Whether WhatsApp's title count counts messages, conversations or filtered items.
 - A useful exported Slack badge when its tray integration is absent.

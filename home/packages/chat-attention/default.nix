@@ -1,6 +1,6 @@
 { lib, stdenvNoCC, makeWrapper, python3, systemd, dbus, hyprland }:
 let
-  testPython = python3.withPackages (ps: [ ps.dbus-next ]);
+  testPython = python3.withPackages (ps: [ ps.dbus-next ps.pyqt6 ]);
 in
 stdenvNoCC.mkDerivation {
   pname = "chat-attention-prototype";
@@ -13,6 +13,7 @@ stdenvNoCC.mkDerivation {
   checkPhase = ''
     runHook preCheck
     export PYTHONDONTWRITEBYTECODE=1
+    export CHAT_ATTENTION_ZAPZAP_HOOK=${../../config/hypr/zapzap-whatsapp-title}
     unset HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY DISPLAY
     dbus-run-session --config-file=tests/session.conf -- env CHAT_ATTENTION_PRIVATE_BUS=1 \
       ${testPython}/bin/python3 -m unittest discover -s tests -v

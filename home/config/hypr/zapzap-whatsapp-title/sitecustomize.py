@@ -1,12 +1,18 @@
 """Small runtime patch for ZapZap in this Hyprland setup.
 
 Keeps the window title as WhatsApp / WhatsApp (*) so Hyprland/Waybar can show
-communication state without patching files in /nix/store.
+communication state without patching files in /nix/store. An optional count-only
+D-Bus snapshot exposes the native aggregate without changing that title.
 """
 
 import importlib.abc
 import importlib.machinery
 import sys
+
+try:
+    import zapzap_attention as _attention
+except ImportError:
+    _attention = None
 
 _PATCHED = set()
 _TARGETS = {
@@ -45,9 +51,16 @@ def _patch_browser_controller(module):
         window = module.QApplication.instance().getWindow()
         if window is not None:
             window.setWindowTitle("WhatsApp (*)" if total_notifications else "WhatsApp")
+        if _attention is not None:
+            _attention.ensure_publisher(self)
 
     cls._update_total_notifications = _update_total_notifications
     cls._hypr_whatsapp_title_patched = True
+    if _attention is not None:
+        try:
+            _attention.install(cls)
+        except Exception:
+            pass  # Optional unsupported integration must not break the app.
 
 
 def _patch(module):

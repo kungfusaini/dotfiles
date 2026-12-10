@@ -160,7 +160,7 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn(secret, json.dumps(a.render({"slack": sample}, 10)))
 
     def test_zapzap_dot_only_unmarked_not_zero(self):
-        with patch.object(a, "probe_slack", return_value=a.Sample()):
+        with patch.object(a, "probe_slack", return_value=a.Sample()), patch.object(a, "probe_zapzap", return_value=None):
             for title, expected in (("WhatsApp (*)", True), ("WhatsApp", None), ("Login", None)):
                 c = [{"class": "com.rtosta.zapzap", "title": title, "pid": os.getpid()}]
                 value = a.probe(c, 10)["whatsapp"]
@@ -183,7 +183,7 @@ class ProviderTests(unittest.TestCase):
     def test_snapshot_omits_raw_titles(self):
         secret = "sensitive conversation title"
         clients = [{"class": "com.rtosta.zapzap", "title": secret, "pid": os.getpid()}]
-        with patch.object(a, "probe_slack", return_value=a.Sample()):
+        with patch.object(a, "probe_slack", return_value=a.Sample()), patch.object(a, "probe_zapzap", return_value=None):
             self.assertNotIn(secret, json.dumps(a.render(a.probe(clients, 10), 10)))
 
     def test_demo_is_desktop_independent(self):
