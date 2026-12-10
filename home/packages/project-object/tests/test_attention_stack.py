@@ -80,5 +80,18 @@ class AttentionStackTests(unittest.TestCase):
         self.assertEqual(stack.newest(), ("p", "a"))
 
 
+    def test_workspace_candidates_in_one_stream_are_independent_and_ties_are_stable(self):
+        stack = AttentionStack()
+        main = ('p', 's', 'Project · Stream')
+        editor = ('p', 's', 'Project · Stream · Editor')
+        token = (1, 'start', 'session', '100:1')
+        stack.update({main: {token}, editor: {token}}, {main, editor})
+        self.assertEqual(stack.newest(), editor)
+        self.assertEqual(stack.newest(exclude=editor), main)
+        self.assertEqual(stack.newest(exclude=main), editor)
+        stack.update({editor: {token}}, {editor})
+        self.assertIsNone(stack.newest(exclude=editor))
+
+
 if __name__ == "__main__":
     unittest.main()

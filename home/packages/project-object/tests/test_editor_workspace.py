@@ -1,8 +1,10 @@
 """Stream Editor companions keep one scope but two desktop locations."""
 import ast
 import copy
+from contextlib import contextmanager
 import fcntl
 import json
+import sys
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -10,6 +12,7 @@ import unittest
 from unittest import mock
 
 from test_picker import ROOT, load_picker
+sys.path.insert(0, str(ROOT / 'lib'))
 from attention_stack import AttentionStack
 from project_object import stream_editor_workspace_name, validate_stream_editor_workspace, RegistryError
 
@@ -144,12 +147,17 @@ class EditorWorkspaceTests(unittest.TestCase):
         exec(compile(ast.fix_missing_locations(ast.Module(body=methods, type_ignores=[])), str(path), 'exec'), namespace)
         return namespace
 
-    def test_ready_navigation_reaches_editor_even_from_same_stream_main(self):
+    def agent(self, pid, workspace, state='idle', completed='200:1'):
+        return ({'pid': pid + 1000, 'state': state, 'kittyPid': pid, 'kittyStartTime': '100',
+                 'processStartTime': '50', 'completedRun': completed, 'sessionId': 'session-' + str(pid)},
+                {'pid': pid, 'mapped': True, 'workspace': {'name': workspace}})
+
+    @contextmanager
+    def navigation(self, records, clients):
         namespace = self.gui('refresh_attention_stack', 'jump_next_attention', 'load_agent_activity')
-        record = {'pid': 10, 'state': 'idle', 'kittyPid': 123, 'kittyStartTime': '100',
-                  'processStartTime': '50', 'completedRun': '200:1', 'sessionId': 'editor-session'}
-        client = {'pid': 123, 'mapped': True, 'workspace': {'name': self.editor}}
         scope = self.backend.stream_scope(self.project, self.stream)
+        session = {'openWorkspaces': [scope]}
+        live = [{'name': self.main}, {'name': self.editor}]
         app = SimpleNamespace(registry={'projects': [self.project]}, destructive_action_pending=False,
             context_targets=lambda: [(self.project, self.stream)], expanded_project_ids=set(),
             context_key=lambda p, s=None: (p['id'], s['id'] if s else None), attention_stack=AttentionStack(),
@@ -157,25 +165,102 @@ class EditorWorkspaceTests(unittest.TestCase):
         app.load_agent_activity = lambda: namespace['load_agent_activity'](app)
         app.refresh_attention_stack = lambda activity: namespace['refresh_attention_stack'](app, activity)
         with mock.patch.object(self.backend, 'load_registry', return_value=app.registry), \
-             mock.patch.object(self.backend, 'load_session', return_value={'openWorkspaces': [scope]}), \
-             mock.patch.object(self.backend, 'reconcile_session', side_effect=lambda _, session: session), \
-             mock.patch.object(self.backend, 'active_workspace_name', return_value=self.main) as active, \
-             mock.patch.object(self.backend, 'load_agent_records', return_value=[(self.project, self.stream, record)]), \
+             mock.patch.object(self.backend, 'load_session', return_value=session), \
+             mock.patch.object(self.backend, 'reconcile_session', side_effect=lambda _, value: value), \
+             mock.patch.object(self.backend, 'active_workspace_name', return_value='Elsewhere') as active, \
+             mock.patch.object(self.backend, 'load_agent_records', side_effect=lambda _: [(self.project, self.stream, record) for record in records]), \
              mock.patch.object(self.backend, 'process_start_time', return_value='100'), \
-             mock.patch.object(self.backend, 'hypr_json', side_effect=lambda name: [client] if name == 'clients' else [{'name': self.main}, {'name': self.editor}]), \
+             mock.patch.object(self.backend, 'hypr_json', side_effect=lambda name: clients if name == 'clients' else live), \
              mock.patch.object(self.backend, 'run', return_value=SimpleNamespace(returncode=0)) as run, \
              mock.patch.object(self.backend, 'notify_warning'):
-            namespace['jump_next_attention'](app)
-            run.assert_called_once_with([self.backend.HYPRCTL, 'dispatch', 'workspace', 'name:' + self.editor])
-            self.assertEqual(app.loaded_agent_workspaces[('p', 's')], self.editor)
+            yield app, lambda direction=1: namespace['jump_next_attention'](app, direction), active, run, live, session
+
+    def test_mixed_main_editor_readiness_is_independent(self):
+        for main_state, editor_state, target in [('working', 'idle', self.editor),
+                ('idle', 'working', self.main), ('idle', 'idle', self.editor), ('working', 'working', None)]:
+            with self.subTest(main=main_state, editor=editor_state):
+                main, a = self.agent(122, self.main, main_state, '100:1')
+                editor, b = self.agent(123, self.editor, editor_state, '200:1')
+                with self.navigation([main, editor], [a, b]) as (app, jump, active, run, _, _session):
+                    jump()
+                    if target:
+                        run.assert_called_once_with([self.backend.HYPRCTL, 'dispatch', 'workspace', 'name:' + target])
+                    else:
+                        run.assert_not_called()
+                    self.assertEqual(app.agent_activity[('p', 's')], {main_state, editor_state})
+                    self.assertEqual(len(app.loaded_agent_completions), 1)  # Same scope identity/notifications.
+
+    def test_both_ready_are_distinct_stops_and_visits_do_not_consume(self):
+        main, a = self.agent(122, self.main, completed='100:1')
+        editor, b = self.agent(123, self.editor, completed='200:1')
+        with self.navigation([main, editor], [a, b]) as (app, jump, active, run, live, session):
+            for current, target, direction in [(self.main, self.editor, 1), (self.editor, self.main, 1),
+                    (self.main, self.editor, -1), (self.editor, self.main, -1), (self.main, self.editor, 1)]:
+                active.return_value = current
+                run.reset_mock()
+                jump(direction)
+                run.assert_called_once_with([self.backend.HYPRCTL, 'dispatch', 'workspace', 'name:' + target])
+                self.assertEqual(len(app.attention_stack.pending), 2)
+            main['completedRun'] = '300:1'
+            editor['updatedAt'] = '9999999999999'
+            active.return_value = 'Elsewhere'
             run.reset_mock()
-            active.return_value = self.editor
-            namespace['jump_next_attention'](app)
-            run.assert_not_called()  # No other ready workspace; don't jump to main.
+            jump()
+            run.assert_called_once_with([self.backend.HYPRCTL, 'dispatch', 'workspace', 'name:' + self.main])
+            live[:] = [{'name': self.main}]
             active.return_value = self.main
-            record['state'] = 'working'
-            namespace['jump_next_attention'](app)
+            run.reset_mock()
+            jump()
             run.assert_not_called()
+            jump(-1)
+            run.assert_not_called()
+            self.assertEqual(len(app.attention_stack.pending), 1)
+            session['openWorkspaces'].clear()
+            active.return_value = 'Elsewhere'
+            jump()
+            self.assertEqual(len(app.attention_stack.pending), 0)
+
+    def test_multiple_agents_share_one_stop_and_block_only_their_workspace(self):
+        idle, a = self.agent(122, self.main, completed='100:1')
+        worker, b = self.agent(124, self.main, 'working', '150:1')
+        editor, c = self.agent(123, self.editor, completed='200:1')
+        with self.navigation([idle, worker, editor], [a, b, c]) as (app, jump, active, run, _, _session):
+            jump()
+            self.assertEqual(set(app.attention_stack.pending), {('p', 's', self.editor)})
+            worker['state'] = 'idle'
+            worker['completedRun'] = '300:1'
+            run.reset_mock()
+            jump()
+            self.assertEqual(set(app.attention_stack.pending), {('p', 's', self.main), ('p', 's', self.editor)})
+            run.assert_called_once_with([self.backend.HYPRCTL, 'dispatch', 'workspace', 'name:' + self.main])
+
+    def test_unproved_locations_never_create_phantom_ready_stops(self):
+        for fault in ('stale', 'moved', 'unmapped', 'ambiguous'):
+            main, a = self.agent(122, self.main, 'working')
+            editor, b = self.agent(123, self.editor)
+            clients = [a, b]
+            if fault == 'stale':
+                main['kittyStartTime'] = 'stale'
+            elif fault == 'moved':
+                a['workspace']['name'] = 'Other'
+            elif fault == 'unmapped':
+                a['mapped'] = False
+            else:
+                clients.append(copy.deepcopy(a))
+            with self.subTest(fault=fault), self.navigation([main, editor], clients) as (app, jump, _, run, _live, _session):
+                jump()
+                run.assert_not_called()  # Unlocated worker must not make a location falsely settled.
+                main['state'] = 'idle'
+                jump()
+                run.assert_called_once_with([self.backend.HYPRCTL, 'dispatch', 'workspace', 'name:' + self.editor])
+                self.assertEqual(set(app.attention_stack.pending), {('p', 's', self.editor)})
+
+    def test_legacy_idle_record_remains_main_only(self):
+        record = {'pid': 10, 'state': 'idle'}
+        with self.navigation([record], []) as (app, jump, _, run, _live, _session):
+            jump()
+            run.assert_called_once_with([self.backend.HYPRCTL, 'dispatch', 'workspace', 'name:' + self.main])
+            self.assertEqual(set(app.attention_stack.pending), {('p', 's', self.main)})
 
 
 if __name__ == '__main__':

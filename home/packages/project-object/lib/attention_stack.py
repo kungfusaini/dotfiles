@@ -24,4 +24,4 @@ class AttentionStack:
 
     def newest(self, exclude=None):
         return max((key for key in self.pending if key != exclude),
-                   key=lambda key: (self.pending[key], key[0], key[1] or ""), default=None)
+                   key=lambda key: (self.pending[key], key[0], key[1] or "", key[2] if len(key) > 2 else ""), default=None)

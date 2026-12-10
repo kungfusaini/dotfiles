@@ -56,9 +56,10 @@ class PickerGuiSourceTests(unittest.TestCase):
         exec(compile(ast.fix_missing_locations(ast.Module(body=methods, type_ignores=[])), GUI_SOURCE, "exec"), namespace)
         app.attention_stack = module.AttentionStack()
         refresh = lambda activity: namespace["refresh_attention_stack"](app, activity)
-        a, b = ("p", None), ("p", "s")
-        app.loaded_agent_completions = {a: {(1, "s", "session", "100:1")}, b: {(2, "s", "session", "200:1")}}
+        a, b = ("p", None, 'Alpha'), ("p", "s", 'Alpha · Surface')
+        app.loaded_navigation_completions = {a: {(1, "s", "session", "100:1")}, b: {(2, "s", "session", "200:1")}}
         activity = {a: {"idle"}, b: {"idle"}}
+        app.loaded_navigation_activity = activity
         refresh(activity)
         self.assertEqual(app.attention_stack.newest(), b)
         backend.active_workspace_name = lambda: "Alpha · Surface"
@@ -71,7 +72,7 @@ class PickerGuiSourceTests(unittest.TestCase):
         activity[b].add("working")
         refresh(activity)
         self.assertEqual(app.attention_stack.newest(), a)
-        app.loaded_agent_completions[a] = {(1, "s", "session", "300:1")}
+        app.loaded_navigation_completions[a] = {(1, "s", "session", "300:1")}
         activity[a] = {"idle"}
         backend.hypr_json = lambda _: []  # Stale session alone is not open.
         refresh(activity)
@@ -79,7 +80,7 @@ class PickerGuiSourceTests(unittest.TestCase):
         backend.hypr_json = lambda _: [{"name": "Alpha"}]
         refresh(activity)
         self.assertEqual(app.attention_stack.newest(), a)  # Open + waiting is sufficient.
-        app.loaded_agent_completions = {}
+        app.loaded_navigation_completions = {}
         refresh(activity)
         self.assertEqual(app.attention_stack.newest(), a)  # Legacy idle agent too.
 
@@ -627,9 +628,11 @@ class PickerGuiSourceTests(unittest.TestCase):
         app.scope_requires_attention = lambda *args: namespace["scope_requires_attention"](app, *args)
         app.attention_scopes = lambda: namespace["attention_scopes"](app)
         app.attention_stack = mock.Mock()
+        app.attention_stack.pending = {('a', None, 'a'), ('a', 'settled', 'a/settled'), ('b', None, 'b')}
+        backend.project_browser_workspace_name.side_effect = lambda p: p['id'] + '/Browser'
         app.refresh_attention_stack = mock.Mock()
         for active, expected in [("a", "b"), ("a/working", "b"), ("unmanaged", "b")]:
-            app.attention_stack.newest.return_value = ("b", None)
+            app.attention_stack.newest.return_value = ("b", None, 'b')
             with self.subTest(active=active):
                 backend.active_workspace_name.return_value = active
                 self.assertTrue(namespace["jump_next_attention"](app))
@@ -637,18 +640,20 @@ class PickerGuiSourceTests(unittest.TestCase):
                 app.show_workspace_label.assert_called_with(expected)
         app.jump_next_attention = lambda **kwargs: namespace["jump_next_attention"](app, **kwargs)
         for active, expected in [("a", "b"), ("b", "a/settled"),
-                                 ("a/settled", "a/mixed"), ("a/mixed", "a"),
+                                 ("a/settled", "a"), ("a/mixed", "a"),
                                  ("a/closed", "a/settled"), ("unmanaged", "b")]:
             with self.subTest(reverse_from=active):
                 backend.active_workspace_name.return_value = active
                 self.assertTrue(namespace["jump_previous_attention"](app))
                 backend.run.assert_called_with([backend.HYPRCTL, "dispatch", "workspace", "name:" + expected])
                 app.show_workspace_label.assert_called_with(expected)
-        # A single target wraps to itself; an empty registry never dispatches.
+        # Current workspace is excluded in both directions, including a full wrap.
         app.context_targets = lambda: [(project, None)]
         backend.active_workspace_name.return_value = "a"
+        backend.run.reset_mock()
         namespace["jump_previous_attention"](app)
-        backend.run.assert_called_with([backend.HYPRCTL, "dispatch", "workspace", "name:a"])
+        backend.run.assert_not_called()
+        backend.notify_warning.assert_called_with('No other ready workspaces')
         app.context_targets = lambda: []
         backend.run.reset_mock()
         namespace["jump_previous_attention"](app)
@@ -659,6 +664,7 @@ class PickerGuiSourceTests(unittest.TestCase):
         self.assertEqual(activity[("a", None)], {"idle"})
         # No qualifying scopes: notify, do not dispatch or change selection.
         activity.clear()
+        app.attention_stack.pending.clear()
         backend.run.reset_mock()
         previous = app.selected_scope
         app.show_workspace_label.reset_mock()
@@ -669,7 +675,8 @@ class PickerGuiSourceTests(unittest.TestCase):
         backend.notify_warning.assert_called_once()
         # A dispatch failure must not persist or dismiss anything.
         activity[("a", None)] = {"idle"}
-        app.attention_stack.newest.return_value = ("a", None)
+        app.attention_stack.newest.return_value = ("a", None, 'a')
+        backend.active_workspace_name.return_value = 'Elsewhere'
         backend.run.return_value.returncode = 1
         app.save_picker_state.reset_mock()
         app.dismiss_window.reset_mock()
@@ -679,7 +686,7 @@ class PickerGuiSourceTests(unittest.TestCase):
         app.show_workspace_label.assert_not_called()
         backend.notify_error.assert_called_once()
         self.assertNotIn("consume", namespace["jump_next_attention"].__code__.co_names)
-        app.attention_stack.newest.assert_called_with(exclude=("a", None))
+        app.attention_stack.newest.assert_called_with(exclude=None)
         # No waiting target outside the current workspace: do not dispatch.
         app.attention_stack.newest.return_value = None
         backend.run.reset_mock()

@@ -80,11 +80,21 @@ causes a retry diagnostic rather than adoption or a duplicate Pi. Ambiguous shar
 Kitty-server ownership is not guessed. Super+N retains existing ready/waiting
 semantics; working agents show status but do not become ready targets prematurely.
 Both main and Editor count as locations of one stream, including when only the
-Editor remains live. Super+N chooses the most recently completed idle agent's
-**actual** workspace using live unique Kitty PID/start-time proof. It can reach
-Editor from the same stream's main workspace; an unproved/moved agent is not
-silently represented as being on main. Completion ordering uses completedRun,
-not heartbeat updates. Counts retain the existing no-workers-in-scope green rule.
+Editor remains live. **Navigation treats them as independent stops.** Super+N
+chooses the newest ready workspace elsewhere; Shift+Super+N reverse-cycles ready
+workspaces. A workspace is ready when it has an idle agent and no worker **there**:
+a working main agent does not block a ready Editor, or vice versa. Multiple idle
+agents sharing one workspace produce one stop; a worker in that same workspace
+keeps it ineligible. Visits do not consume waiting state.
+
+Destinations use actual unique mapped Kitty PID/start-time proof. An unproved,
+moved or ambiguous agent cannot invent a stop; a live worker with unknown location
+conservatively blocks that scope's readiness until disambiguated. Legacy records
+without Kitty metadata remain main-only. Completion ordering uses completedRun,
+not heartbeat updates, and excludes the current workspace rather than its entire
+stream. **Stream dots, Waybar counts and settled notifications remain aggregated
+as before**, including the no-workers-in-scope green rule; navigation can therefore
+reach a ready Editor while the owning stream still shows another working agent.
 
 ## Placement and runtime ownership
 

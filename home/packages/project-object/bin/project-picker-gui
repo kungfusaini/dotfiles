@@ -251,6 +251,8 @@ class PickerApplication(Adw.Application):
         self.rows = []
         self.agent_activity = {}
         self.loaded_agent_completions = {}
+        self.loaded_navigation_activity = {}
+        self.loaded_navigation_completions = {}
         self.seen_agent_completions = None
         self.pending_settled_scopes = set()
         self.attention_stack = AttentionStack()
@@ -748,8 +750,9 @@ class PickerApplication(Adw.Application):
 
     def load_agent_activity(self):
         self.loaded_agent_completions = {}
-        self.loaded_agent_workspaces = {}
-        ranks = {}
+        self.loaded_navigation_activity = {}
+        self.loaded_navigation_completions = {}
+        unknown_workers = set()
         clients = backend.hypr_json('clients')
         if not isinstance(clients, list):
             raise RuntimeError('Agent window locations are unavailable')
@@ -758,6 +761,7 @@ class PickerApplication(Adw.Application):
             key = (project["id"], stream["id"] if stream else None)
             activity.setdefault(key, set()).add(value["state"])
             completed = value.get("completedRun")
+            token = None
             if isinstance(completed, str) and 0 < len(completed) <= 160:
                 token = (value["pid"], value.get("processStartTime"), value.get("sessionId"), completed)
                 self.loaded_agent_completions.setdefault(key, set()).add(token)
@@ -765,11 +769,19 @@ class PickerApplication(Adw.Application):
             if 'kittyPid' not in value and 'kittyStartTime' not in value:
                 # Legacy records had no location proof and remain main-only.
                 destination = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
-            self.loaded_agent_workspaces.setdefault(key, None)
-            rank = (AttentionStack.completion_time((None, None, None, completed)), value['pid'])
-            if destination and value['state'] == 'idle' and rank > ranks.get(key, (-1, -1)):
-                ranks[key] = rank
-                self.loaded_agent_workspaces[key] = destination
+            if not destination:
+                if value['state'] == 'working':
+                    unknown_workers.add(key)
+                continue
+            navigation_key = (*key, destination)
+            self.loaded_navigation_activity.setdefault(navigation_key, set()).add(value['state'])
+            if token:
+                self.loaded_navigation_completions.setdefault(navigation_key, set()).add(token)
+        # An unlocated live worker could share a known agent's workspace. Do not
+        # present that location as settled until its worker can be disambiguated.
+        for key, states in self.loaded_navigation_activity.items():
+            if key[:2] in unknown_workers:
+                states.add('working')
         return activity
 
     def notify_settled_scopes(self, activity):
@@ -824,17 +836,19 @@ class PickerApplication(Adw.Application):
         live_names = {item.get("name") for item in backend.hypr_json("workspaces") if isinstance(item, dict)}
         active = backend.active_workspace_name()
         ready = set()
-        for project, stream in self.context_targets():
-            key = self.context_key(project, stream)
+        owners = {self.context_key(project, stream): (project, stream) for project, stream in self.context_targets()}
+        for key, states in self.loaded_navigation_activity.items():
+            owner = owners.get(key[:2])
+            if owner is None:
+                continue
+            project, stream = owner
             scope = backend.stream_scope(project, stream) if stream else backend.project_scope(project)
-            workspace = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
-            destination = getattr(self, 'loaded_agent_workspaces', {}).get(key, workspace)
+            destination = key[2]
             names = backend.scope_workspace_names(project, stream)
             if destination in live_names and (destination == active or active in names or backend.scope_is_open(session, scope)):
-                states = activity.get(key, set())
                 if "idle" in states and "working" not in states:
                     ready.add(key)
-        self.attention_stack.update(self.loaded_agent_completions, ready)
+        self.attention_stack.update(self.loaded_navigation_completions, ready)
 
     def poll_activity(self):
         try:
@@ -1134,7 +1148,7 @@ class PickerApplication(Adw.Application):
         return self.jump_next_attention(direction=-1)
 
     def jump_next_attention(self, direction=1):
-        """Super+n opens newest waiting scope elsewhere; Shift+n reverse-cycles."""
+        """Visit ready workspaces independently, retaining their owning scopes."""
         if self.destructive_action_pending:
             return GLib.SOURCE_CONTINUE
         try:
@@ -1143,44 +1157,35 @@ class PickerApplication(Adw.Application):
             self.current_workspace = backend.active_workspace_name()
             self.context_scope_targets = self.context_targets()
             self.agent_activity = self.load_agent_activity()
-            if direction == 1:
-                self.refresh_attention_stack(self.agent_activity)
-                current_key = next((self.context_key(project, stream)
-                                    for project, stream in self.context_scope_targets
-                                    if getattr(self, 'loaded_agent_workspaces', {}).get(self.context_key(project, stream),
-                                        backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project))
-                                        == self.current_workspace), None)
-                newest = self.attention_stack.newest(exclude=current_key)
-                scopes = [
-                    backend.stream_scope(project, stream) if stream else backend.project_scope(project)
-                    for project, stream in self.context_scope_targets
-                    if self.context_key(project, stream) == newest
-                ]
-            else:
-                scopes = self.attention_scopes()
+            self.refresh_attention_stack(self.agent_activity)
             ordered = []
             for project, stream in self.context_scope_targets:
                 scope = backend.stream_scope(project, stream) if stream else backend.project_scope(project)
-                workspace = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
-                workspace = getattr(self, 'loaded_agent_workspaces', {}).get(self.context_key(project, stream), workspace)
-                if workspace:
-                    ordered.append((scope, workspace))
-            anchor = next((index for index, (_, workspace) in enumerate(ordered)
+                names = backend.scope_workspace_names(project, stream)
+                if not stream:
+                    names += (backend.project_browser_workspace_name(project),)
+                for workspace in names:
+                    ordered.append((scope, workspace, (*self.context_key(project, stream), workspace)))
+            current_key = next((key for _, workspace, key in ordered if workspace == self.current_workspace), None)
+            newest = self.attention_stack.newest(exclude=current_key) if direction == 1 else None
+            anchor = next((index for index, (_, workspace, _) in enumerate(ordered)
                            if workspace == self.current_workspace), -1 if direction == 1 else 0)
             for offset in range(1, len(ordered) + 1):
-                scope, workspace = ordered[(anchor + direction * offset) % len(ordered)]
-                if scope not in scopes:
+                scope, workspace, key = ordered[(anchor + direction * offset) % len(ordered)]
+                if key == current_key:
+                    continue
+                if (key != newest if direction == 1 else key not in self.attention_stack.pending):
                     continue
                 result = backend.run([backend.HYPRCTL, "dispatch", "workspace", f"name:{workspace}"])
                 if result.returncode != 0:
-                    raise RuntimeError("Could not switch to the green-dot workspace")
+                    raise RuntimeError("Could not switch to the ready workspace")
                 self.selected_scope = scope
                 self.expanded_project_ids.add(scope["projectId"])
                 self.save_picker_state()
                 self.dismiss_window()
                 self.show_workspace_label(workspace)
                 return GLib.SOURCE_CONTINUE
-            backend.notify_warning("No other waiting chats" if direction == 1 else "No open workspace has a settled agent")
+            backend.notify_warning("No other waiting chats" if direction == 1 else "No other ready workspaces")
         except Exception as error:
             backend.notify_error(str(error))
         return GLib.SOURCE_CONTINUE
