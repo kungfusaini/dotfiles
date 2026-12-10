@@ -78,7 +78,7 @@ def screenshot(env, name):
     return Image.open(path).convert('RGB')
 
 
-def heights(image, grey=False):
+def bar_groups(image, grey=False):
     # Test bar contains only CAVA and a white volume label.
     def is_bar(pixel):
         if grey:
@@ -95,7 +95,11 @@ def heights(image, grey=False):
         if not groups or x > groups[-1][-1][0] + 1:
             groups.append([])
         groups[-1].append((x, height))
-    return [max(height for _, height in group) for group in groups]
+    return groups
+
+
+def heights(image, grey=False):
+    return [max(height for _, height in group) for group in bar_groups(image, grey)]
 
 
 def tone(env, sink, frequency, seconds=5):
@@ -128,7 +132,10 @@ def record_preview(env, bass):
     # Include the module's padding, excluding the neighbouring volume label.
     xs = [x for x in range(volume_position(bass) - 8) for y in range(30)
           if (lambda p: p[1] > 110 and p[0] < 70 and p[2] < 190)(bass.getpixel((x, y)))]
-    box = (min(xs) - 4, 0, max(xs) + 5, 30)
+    # Exact allocated compact module box before the 8px inter-module gap.
+    # The white volume glyph has a 1px side bearing in the test font.
+    right = volume_position(bass) - 9
+    box = (right - 31, 0, right, 30)
     frames, durations = [], []
     time.sleep(.5)
     for index in range(36):
@@ -191,6 +198,13 @@ def main(args):
     low = heights(bass)
     assert len(low) == 5 and low[0] > max(low[1:]), f'Bass did not excite leftmost band: {low}'
     assert volume_position(bass) == location, 'Volume moved during playback'
+    groups = bar_groups(bass)
+    stroke_widths = [group[-1][0] - group[0][0] + 1 for group in groups]
+    painted_width = groups[-1][-1][0] - groups[0][0][0] + 1
+    assert all(2 <= width <= 4 for width in stroke_widths), f'Compact font missing or too wide: {stroke_widths}'
+    assert painted_width <= 31, f'Compact icon exceeds target width: {painted_width}'
+    # The module is a 31px min-width box followed by 8px module spacing.
+    assert 38 <= location - groups[0][0][0] <= 42, 'Unexpected native module footprint'
     active_start = cpu_ticks(bar)
     time.sleep(2)
     active_cpu = (cpu_ticks(bar) - active_start) / os.sysconf('SC_CLK_TCK') / 2 * 100
@@ -220,7 +234,8 @@ def main(args):
     result = {'bass_heights': low, 'treble_heights': high, 'switched_heights': switched,
               'idle_cpu_percent_one_core': round(idle_cpu, 2), 'active_cpu_percent_one_core': round(active_cpu, 2),
               'monitor_only': True, 'default_output_switch': True, 'output_disconnect_recovery': True,
-              'stable_volume_position': True, 'artifacts': str(ROOT)}
+              'stable_volume_position': True, 'painted_width_px': painted_width,
+              'stroke_widths_px': stroke_widths, 'artifacts': str(ROOT)}
     (ROOT / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
     (ROOT / 'graph.json').write_text(json.dumps(graph(env), indent=2))
     # Retain an enlarged actual-render strip for human review, not a fabricated UI.

@@ -27,9 +27,13 @@ or a guarantee that a muted/zero-volume device is physically making sound.
 Active bars use the existing green; after three seconds with no input, five
 short grey bars remain in place. The native lightweight frontend uses eight
 stepped Unicode levels rather than the HTML prototype's smoothly scaled shapes.
-It is somewhat wider than the prototype's 21 px drawing. All level glyphs have
-the same advance, so neither playback nor silence shifts neighbouring items.
-Thin spaces separate the bands.
+The accepted compact version reserves a **31px** content box, rather than the
+original ~61px footprint. A tiny named `Cava Compact` icon font provides 3px
+strokes on a fixed 6px pitch. At the unchanged 12px CSS font size, its eight
+ink heights match the original DejaVu block range (~2–14px). The five strokes
+paint 27px; the remaining width provides breathing room. Gaps are in each
+glyph's advance, not extra space characters, so all states keep the same width.
+No bands are dropped, clipped or ellipsized.
 
 The explicit immutable `cava.conf` base prevents libcava trying to create its
 own mutable `~/.config/cava/config` (and failing on a fresh home). Actual input
@@ -40,7 +44,14 @@ as extra full-height bars. Silent colour is set in the idle Pango markup, not
 `#cava.silent` CSS: Waybar 0.15.0 can retain that class when active frames resume.
 
 The raw frontend avoids introducing a custom renderer, shader/GPU surface, a
-standalone analyzer daemon, or another UI toolkit. It does not promise the exact
+standalone analyzer daemon, or another UI toolkit. Native GTK labels cannot use
+the browser preview's image scaling; simply removing spaces made the standard
+block glyphs merge. Rather than fork Waybar, the locally packaged font uses
+FontTools' FontBuilder/TTGlyphPen at **build time only** to create eight original
+rectangle glyphs. No third-party outlines are copied. Build checks verify the
+cmap, constant advance, each outline's bounds and vertical metrics; fixed font
+timestamps make generation reproducible. Home Manager registers this named
+face without changing any default text font. Only `#cava` selects it. It does not promise the exact
 rounded geometry of the visual study. Accepted study source remains at
 `docs/prototypes/media-visualizer/`.
 
@@ -71,10 +82,12 @@ real playback, recording, visible windows or global input are used. Synthetic
 100 Hz and 6 kHz tones excite opposite bars. Screenshots, graph and CPU samples
 are retained under the cache directory printed by the isolation helper.
 The test verifies five bars, real frequency response, idle/active/idle
-transitions, stable layout, output switching, output-disconnect recovery and
-monitor-only links. CPU figures cover the private CAVA-only bar, not a claim
+transitions, stable layout, output switching, output-disconnect recovery,
+monitor-only links, five separate 3px strokes and the compact native footprint. CPU figures cover the private CAVA-only bar, not a claim
 about the complete live desktop or battery life.
 
 Sources:
 - [Waybar 0.15 CAVA module](https://github.com/Alexays/Waybar/blob/0.15.0/man/waybar-cava.5.scd)
 - [Packaged libcava PipeWire capture](https://github.com/LukashonakV/cava/blob/v0.10.7-beta/input/pipewire.c)
+- [Pango stretch/font selection](https://docs.gtk.org/Pango/pango_markup.html)
+- [FontTools FontBuilder](https://github.com/fonttools/fonttools/blob/main/Lib/fontTools/fontBuilder.py)

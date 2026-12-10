@@ -86,8 +86,8 @@
     "noise_reduction": 0.77,
     "sleep_timer": 3,
     "hide_on_silence": false,
-    "format_silent": "<span foreground='#888888'>▁ ▁ ▁ ▁ ▁ </span>",
-    "format-icons": ["▁ ", "▂ ", "▃ ", "▄ ", "▅ ", "▆ ", "▇ ", "█ "],
+    "format_silent": "<span foreground='#888888'>▁▁▁▁▁</span>",
+    "format-icons": ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"],
     "tooltip": false
   },
 

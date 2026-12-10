@@ -31,8 +31,8 @@ class WaybarVisualizerTest(unittest.TestCase):
         cava = CONFIG['cava']
         self.assertEqual(cava['sleep_timer'], 3)
         self.assertIs(cava['hide_on_silence'], False)
-        self.assertEqual(cava['format-icons'], [level + '\u2009' for level in '▁▂▃▄▅▆▇█'])
-        self.assertEqual(cava['format_silent'], "<span foreground='#888888'>" + '▁\u2009' * 5 + '</span>')
+        self.assertEqual(cava['format-icons'], list('▁▂▃▄▅▆▇█'))
+        self.assertEqual(cava['format_silent'], "<span foreground='#888888'>" + '▁' * 5 + '</span>')
 
     def test_immutable_explicit_base_config(self):
         path = Path(CONFIG['cava']['cava_config'])
