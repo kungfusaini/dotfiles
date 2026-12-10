@@ -1,0 +1,213 @@
+"""Run only inside private-x11-run: synthetic sinks, no host audio or input."""
+import argparse
+import array
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import time
+
+from PIL import Image
+
+
+ROOT = Path('/tmp/work')
+PROCESSES = []
+
+
+def start(name, argv, env, **kwargs):
+    log = (ROOT / f'{name}.log').open('w')
+    process = subprocess.Popen(argv, env=env, stdout=log, stderr=log, **kwargs)
+    PROCESSES.append(process)
+    return process
+
+
+def run(env, *argv):
+    return subprocess.check_output(argv, env=env, text=True, timeout=10)
+
+
+def until(check, message, timeout=15):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(.1)
+    raise AssertionError(message)
+
+
+def graph(env):
+    return json.loads(run(env, 'pw-dump'))
+
+
+def nodes(env):
+    return {item['id']: item['info']['props'] for item in graph(env)
+            if item['type'] == 'PipeWire:Interface:Node'}
+
+
+def capture_target(env):
+    data = graph(env)
+    names = {item['id']: item['info']['props'] for item in data
+             if item['type'] == 'PipeWire:Interface:Node'}
+    cava = next((node for node, props in names.items() if props.get('node.name') == 'cava'), None)
+    if cava is None:
+        return None
+    assert names[cava].get('stream.capture.sink') is True, 'CAVA must request sink monitoring'
+    assert names[cava].get('node.passive') is True, 'CAVA must not keep idle devices awake'
+    sources = {item['info']['output-node-id'] for item in data
+               if item['type'] == 'PipeWire:Interface:Link'
+               and item['info']['input-node-id'] == cava}
+    assert all(names[source].get('media.class') == 'Audio/Sink' for source in sources), 'Microphone/source link detected'
+    return {names[source]['node.name'] for source in sources}
+
+
+def volume_position(image):
+    return min(x for x in range(image.width) for y in range(30)
+               if all(channel > 180 for channel in image.getpixel((x, y))))
+
+
+def cpu_ticks(process):
+    # Account only for this private Waybar process, not the host bar.
+    return sum(map(int, Path(f'/proc/{process.pid}/stat').read_text().split()[13:15]))
+
+
+def screenshot(env, name):
+    path = ROOT / f'{name}.png'
+    run(env, 'grim', str(path))
+    return Image.open(path).convert('RGB')
+
+
+def heights(image, grey=False):
+    # Test bar contains only CAVA and a white volume label.
+    def is_bar(pixel):
+        if grey:
+            return all(130 <= channel <= 140 for channel in pixel)
+        return pixel[1] > 110 and pixel[0] < 70 and pixel[2] < 190
+
+    points = {}
+    for x in range(volume_position(image) - 8):
+        ys = [y for y in range(30) if is_bar(image.getpixel((x, y)))]
+        if ys:
+            points[x] = max(ys) - min(ys) + 1
+    groups = []
+    for x, height in points.items():
+        if not groups or x > groups[-1][-1][0] + 1:
+            groups.append([])
+        groups[-1].append((x, height))
+    return [max(height for _, height in group) for group in groups]
+
+
+def tone(env, sink, frequency, seconds=5):
+    # Generated test signal only; never record any audio samples.
+    samples = array.array('h', (int(10000 * math.sin(2 * math.pi * frequency * n / 48000))
+                               for n in range(48000)))
+    stereo = array.array('h', (value for sample in samples for value in (sample, sample)))
+    path = ROOT / f'tone-{sink}-{frequency}.raw'
+    path.write_bytes(stereo.tobytes() * seconds)
+    return start(f'tone-{sink}-{frequency}', [
+        'pw-cat', '--playback', '--target', sink, '--raw', '--rate', '48000',
+        '--channels', '2', '--format', 's16', str(path)], env)
+
+
+def main(args):
+    assert str(ROOT) == os.environ.get('HOME', '').removesuffix('/home'), 'Use private-x11-run'
+    env = os.environ.copy()
+    env.update(WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1', WLR_RENDERER='pixman',
+               WLR_LIBINPUT_NO_DEVICES='1', GDK_BACKEND='wayland',
+               FONTCONFIG_FILE=args.fonts, LIBGL_ALWAYS_SOFTWARE='1')
+    # A genuinely separate runtime/socket tree, with no sound devices in /dev.
+    assert not Path('/dev/snd').exists(), 'Host sound devices must not be accessible'
+    start('pipewire', ['pipewire'], env)
+    until(lambda: Path(env['XDG_RUNTIME_DIR'], 'pipewire-0').exists(), 'Private PipeWire did not start')
+    start('wireplumber', ['wireplumber'], env)
+    start('labwc', ['labwc', '--config-dir', str(ROOT / 'empty-labwc')], env)
+    socket = until(lambda: next((path for path in Path(env['XDG_RUNTIME_DIR']).glob('wayland-*')
+                                 if path.is_socket()), None), 'Private compositor did not start')
+    env['WAYLAND_DISPLAY'] = socket.name
+    for name, media_class in [('viz_a', 'Audio/Sink'), ('viz_b', 'Audio/Sink'), ('viz_mic', 'Audio/Source')]:
+        run(env, 'pw-cli', 'create-node', 'adapter',
+            '{ factory.name = support.null-audio-sink node.name = ' + name +
+            ' media.class = ' + media_class + ' object.linger = true audio.position = [ FL FR ] }')
+    until(lambda: len([p for p in nodes(env).values() if p.get('node.name', '').startswith('viz_')]) == 3,
+          'Synthetic audio nodes missing')
+    ids = {props['node.name']: str(node) for node, props in nodes(env).items() if props.get('node.name', '').startswith('viz_')}
+    run(env, 'wpctl', 'set-default', ids['viz_a'])
+    run(env, 'wpctl', 'set-default', ids['viz_mic'])
+    bar = start('waybar', ['waybar', '--config', args.config, '--style', args.style], env)
+    until(lambda: any(p.get('node.name') == 'cava' for p in nodes(env).values()), 'CAVA capture node missing')
+    until(lambda: capture_target(env) == {'viz_a'}, 'CAVA did not monitor default sink A')
+    time.sleep(4)
+    silent = screenshot(env, 'silent')
+    assert not heights(silent), 'Silent bars should be grey'
+    idle_heights = heights(silent, grey=True)
+    assert len(idle_heights) == 5 and max(idle_heights) <= 2, f'Expected five short idle bars: {idle_heights}'
+    location = volume_position(silent)
+    idle_start = cpu_ticks(bar)
+    time.sleep(3)
+    idle_cpu = (cpu_ticks(bar) - idle_start) / os.sysconf('SC_CLK_TCK') / 3 * 100
+    player = tone(env, 'viz_a', 100)
+    time.sleep(2)
+    bass = screenshot(env, 'bass')
+    low = heights(bass)
+    assert len(low) == 5 and low[0] > max(low[1:]), f'Bass did not excite leftmost band: {low}'
+    assert volume_position(bass) == location, 'Volume moved during playback'
+    active_start = cpu_ticks(bar)
+    time.sleep(2)
+    active_cpu = (cpu_ticks(bar) - active_start) / os.sysconf('SC_CLK_TCK') / 2 * 100
+    player.wait(timeout=10)
+    time.sleep(4)
+    player = tone(env, 'viz_a', 6000)
+    time.sleep(2)
+    high = heights(screenshot(env, 'treble'))
+    assert len(high) == 5 and high[-1] > max(high[:-1]), f'Treble did not excite rightmost band: {high}'
+    player.wait(timeout=10)
+    time.sleep(4)
+    after = screenshot(env, 'silent-after')
+    assert not heights(after), 'Bars did not settle after playback'
+    assert heights(after, grey=True) == idle_heights, 'Idle shape changed after playback'
+    assert volume_position(after) == location, 'Volume moved after silence'
+    run(env, 'wpctl', 'set-default', ids['viz_b'])
+    until(lambda: capture_target(env) == {'viz_b'}, 'CAVA did not follow default output switch')
+    player = tone(env, 'viz_b', 100)
+    time.sleep(2)
+    switched = heights(screenshot(env, 'switched-output'))
+    assert len(switched) == 5 and switched[0] > max(switched[1:]), f'No audio response after output switch: {switched}'
+    player.wait(timeout=10)
+    run(env, 'pw-cli', 'destroy', ids['viz_b'])
+    until(lambda: capture_target(env) == {'viz_a'}, 'CAVA did not recover when output B disappeared')
+    assert bar.poll() is None, 'Waybar exited unexpectedly'
+    assert idle_cpu < 10 and active_cpu < 15, f'Unexpected Waybar CPU use: idle={idle_cpu}, active={active_cpu}'
+    result = {'bass_heights': low, 'treble_heights': high, 'switched_heights': switched,
+              'idle_cpu_percent_one_core': round(idle_cpu, 2), 'active_cpu_percent_one_core': round(active_cpu, 2),
+              'monitor_only': True, 'default_output_switch': True, 'output_disconnect_recovery': True,
+              'stable_volume_position': True, 'artifacts': str(ROOT)}
+    (ROOT / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    (ROOT / 'graph.json').write_text(json.dumps(graph(env), indent=2))
+    # Retain an enlarged actual-render strip for human review, not a fabricated UI.
+    overview = Image.new('RGB', (540, 270), '#14161c')
+    for index, name in enumerate(('silent', 'bass', 'treble')):
+        image = Image.open(ROOT / f'{name}.png').convert('RGB')
+        strip = image.crop((image.width - 180, 0, image.width, 30))
+        overview.paste(strip.resize((540, 90), Image.Resampling.NEAREST), (0, index * 90))
+    overview.save(ROOT / 'actual-render-3x.png')
+    print(json.dumps(result), flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config', required=True)
+    parser.add_argument('--style', required=True)
+    parser.add_argument('--fonts', required=True)
+    args = parser.parse_args()
+    try:
+        main(args)
+    finally:
+        for process in reversed(PROCESSES):
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=3)

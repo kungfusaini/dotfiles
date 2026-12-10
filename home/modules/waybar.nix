@@ -23,6 +23,9 @@ let
       tooltip = true;
       on-click = "${config.programs.project-object.package}/bin/project-picker";
     };
+    cava = baseWaybarConfig.cava // {
+      cava_config = "${../config/waybar/cava.conf}";
+    };
     pulseaudio = baseWaybarConfig.pulseaudio // {
       on-click = "${audioOutputPicker}/bin/audio-output-picker";
       tooltip-format = "{desc}\nClick to choose an audio output";
