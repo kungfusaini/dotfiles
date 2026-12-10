@@ -1,70 +1,127 @@
-# Codex picker (Super+E) and stream authoring
+# Stream entry authoring
 
-`Super+E` now opens `codex-picker`: a deliberately minimal, read-only native
-picker with the project picker's dimensions, colours and navigation. It projects
-the current private website sidebar (`previewNavigation.ts`): Home, Spaces
-(Matrix / Atelier / Fieldnotes), Collections (Library / Jukebox / Cinema), optional
-Topics, and existing Stream pages. This is not the older persisted-page tree.
-Titles/associations and topic presence come from the same owner-only private
-catalog used by the website, reloaded whenever the picker opens. No checkout,
-worktree, browser, preview server, project or stream is required to use it.
-
-- `j` / `k` or arrows move (wrapping); `gg` / `G` jump to first / last.
-- `Tab` toggles the selected group; `Shift+Tab` toggles all groups.
-- `/` or clicking search enters search; arrows or `Ctrl+j/k` navigate results.
-- `Escape` clears/exits search, then closes the picker.
-- **Enter, keypad Enter, row activation and double-click intentionally do nothing.**
-
-No tooltips, agent statuses, context panels, creation, opening or link-management
-actions exist. Missing/corrupt data produces a non-actionable error/empty state;
-there are no catalog writes or automatic repairs. Website navigation projection
-changes must update `picker.load_navigation` and its contract tests together.
-
-The explicit `arcane-authoring` command remains available, but is no longer the
-Super+E target. In an active Arcane Codex stream it opens the actual private Codex reader alongside Neovim and Pi:
+Entries are durable content folders; streams are work contexts. The project picker
+is the entry point for both. **Super+E** opens/reuses the current stream's editor,
+stream-linked Pi agent and private live preview. In the project picker select a
+stream and press **e** for entry authoring. Super+B remains unchanged.
 
 ```text
+Project → Stream → agent sessions, guidance, tasks and history
+             └─ works on Entry → MDX, optional local code/assets/data/private notes
+
 ┌─────────────────┬────────────────────┐
 │ Neovim          │                    │
 ├─────────────────┤ Live Codex preview │
-│ existing Pi     │                    │
+│ stream Pi       │                    │
 └─────────────────┴────────────────────┘
 ```
 
-Outside an Arcane Codex stream the explicit authoring command opens Dolphin. A damaged project registry also falls back to Dolphin for a hotkey invocation without guessing an authoring scope; explicit stream requests and a resolved Arcane scope with a damaged stream registry still fail closed. Resolution uses the workspace captured at keypress, not an agent's potentially unrelated environment. An approved agent handoff can target `arcane-authoring --stream UUID --no-focus`; it requires independently proven, unambiguous terminal ancestry and does not switch workspaces. The requested or inherited workspace environment value cannot substitute for that proof.
+## Explicit association
 
-## Private entries
+A linked stream opens directly with Super+E. For an unlinked stream the **existing
+project picker** offers an explicit choice: create a new private draft or link an
+existing entry. Merely opening/searching/cancelling this chooser does not write the
+catalog or create an entry. Search, arrows/Ctrl+j/k, Enter and Escape work in the
+chooser. Existing links cannot be silently replaced. Select a stream in the normal
+project view and press **e** to inspect/open its linked entry or make that first
+choice. Outside a stream, Super+E opens the normal project picker; select a stream
+there first. The old read-only `codex-picker` executable is retained for
+compatibility but is no longer a separate keyboard entry point.
 
-The existing private `arcane-private-mdx/v1` catalog gains an optional `streamEntries` map (`project-UUID/stream-UUID` → stable page UUID). Registration uses one flock, durable page publication before atomic catalog replacement, exact private catalog preimages, drift detection and deterministic UUIDs for interrupted-registration recovery. It is not a general concurrent editor lock: coordinate any other catalog writer. A missing or corrupt linked page fails closed, rather than replacing it with a blank page.
+The optional private catalog `streamEntries` map associates
+`project-UUID/stream-UUID` with an existing stable page UUID. Projects other than
+Arcane Codex can link entries too; the shared Codex host still renders them.
+Entry identity is not a stream name, desktop workspace name, or window identity.
+Multiple streams can explicitly link the same entry; this does **not** provide
+isolated copies or a concurrent-editing lock. Archiving a stream does not delete
+its entry. No automatic unlink, transfer, new project, nested stream or content
+migration is introduced.
 
-A unique exact title can adopt an existing page without modifying its prose, status, dates or other metadata. Ambiguous titles require an explicit existing ID:
+New drafts have empty MDX, the stream's initial title and deterministic IDs for
+interrupted-registration recovery. They are private Draft notes with legacy
+project kind, not invented prose, topics, collections or publication selection.
+The new-draft action never adopts a matching title; existing-entry adoption is an
+explicit chooser selection. Legacy explicit `--entry-only` retains its prior
+exact-title adoption contract. Linking preserves source bytes and Ready/Draft
+state. Registration uses a flock, atomic durable writes, exact catalog preimages
+and observed-drift detection; coordinate unrelated catalog writers. A corrupt,
+missing or deleted linked page fails closed, never gets replaced by a blank page.
+Catalog edits invalidate existing pinned public selections; no policy hashes are
+refreshed automatically and nothing is published.
+
+Canonical content remains outside Git at
+`~/matrix/data/arcane-codex-notion/mdx-authoring/pages/<directory>/`. This change
+does not convert legacy pages to registered code-owning entry folders or move
+notes/assets. Registered workspace code and private-folder exclusion are owned by
+the Codex host's `workspace/docs/entry-workspaces.md` contract.
+
+## Agent integration
+
+New agents use **project-terminal --project-id … --stream-id …**, not a separate
+editor-agent path. Their working directory is the entry folder, while their
+project/stream identity and Pi session storage remain the normal stream's.
+Consequently normal stream guidance/history, working/ready indicators, Waybar
+counts and Super+N attention navigation apply. A new entry is not a new chat scope.
+Existing verified stream agents are reused without changing their working
+directory, session or instructions. An agent working on legacy application code
+may therefore still be in its stream checkout; reopening authoring does not
+silently reset that session.
+
+Reuse checks live process start times and project/stream/Kitty activity records.
+Prefer the active or previously selected verified stream terminal, then its most
+recent valid agent. An authoring-class window without a verified activity record
+causes a retry diagnostic rather than adoption or a duplicate Pi. Ambiguous shared
+Kitty-server ownership is not guessed. Super+N retains existing ready/waiting
+semantics; working agents show status but do not become ready targets prematurely.
+
+## Placement and runtime ownership
+
+Hotkeys capture the current stream workspace once, independently of inherited
+agent environment. Explicit agent handoffs require verified invoking-terminal
+ancestry:
 
 ```sh
-arcane-authoring --stream STREAM_UUID --bind-page EXISTING_PAGE_UUID --no-focus
+arcane-authoring --project PROJECT_UUID --stream STREAM_UUID --no-focus
 ```
 
-Once associated, the stable identity survives stream/page renames. New pages are empty private Draft notes with legacy project kind; no topic, collection, thematic placement, custom art, independent Project identity or authored opinion is invented. Their title initially comes from the stream. Nothing publishes. Modifying the catalog intentionally invalidates older hash-pinned public selections; this command never updates release-policy hashes.
+The project picker can deliberately enter a selected stream and hand off with
+`--from-picker`; the launcher verifies its parent against this generation's
+picker daemon and checks the target is the current workspace before reading or
+binding content. It then detaches that authoring operation from the GUI's process
+ancestry, so reopening the picker elsewhere during preview startup cannot retarget
+later window launches. It does not move an existing authoring window from
+another workspace. Other windows are not resized, hidden or closed. The three
+owned panes get exact floating geometry; grouped/fullscreen/moved panes fail
+explicitly. Reopen reapplies the layout and recreates only missing panes. A normal
+shortcut focuses Neovim only while the original workspace remains active; agent
+handoffs use `--no-focus`.
 
-Canonical content stays outside Git at `~/matrix/data/arcane-codex-notion/mdx-authoring`. The private Codex sidebar's Stream pages section links registered associations, including still-empty pages. It uses existing shared navigation components. Older stream code can read the extended catalog but needs the current core navigation commit to show this new sidebar section.
+The immutable launcher uses a valid stream Codex development checkout, otherwise
+the canonical Codex checkout. This intentional development-only checkout
+dependency permits hot reload; it is not mutable system configuration. The host
+and shared dependencies are not copied into every entry. Missing dependencies may
+be installed once from the existing lockfile; incomplete existing trees are never
+deleted/replaced. Each stream has an on-demand
+`arcane-authoring-preview@STREAM_UUID.service`, distinct Next output and a stable
+loopback port in 44100–44299. Service specs record non-Codex owning project IDs;
+existing Codex service specs remain compatible. Another process's port/server is
+never adopted or restarted. Logs:
+`journalctl --user -u arcane-authoring-preview@STREAM_UUID.service`.
 
-## Runtime ownership
-
-The immutable Nix launcher uses the selected stream's Codex development checkout (falling back to the canonical Codex checkout only for non-Codex repositories/non-code streams). This **intentional development-only checkout dependency** enables component hot reload; it does not install mutable system configuration or run the launcher from a checkout.
-
-An absent dependency tree is bootstrapped once with the existing lockfile and `npm ci`, under a checkout-specific lock. An incomplete existing tree is not deleted or replaced. No dependency upgrades occur. Every stream has an on-demand `arcane-authoring-preview@STREAM_UUID.service`, independent Next build directory and stable loopback origin (allocated from 44100–44299 under `~/.local/state/arcane-authoring/`). The service is supervised by user systemd, stops with the graphical session and does not adopt/restart another stream's dev server. Logs: `journalctl --user -u arcane-authoring-preview@STREAM_UUID.service`. Explicit stop: `systemctl --user stop arcane-authoring-preview@STREAM_UUID.service`.
-
-Window records/launch locks live under `$XDG_RUNTIME_DIR/arcane-authoring/`, not source Git. Repeat use verifies exact compositor address, class and live process start time. Pi reuse additionally checks Project Object's live project/stream and Kitty activity records. If multiple valid Pi terminals exist, prefer the active or previously chosen one, otherwise the most recently updated valid stream terminal. Ambiguous shared Kitty-server ownership is not guessed. If none can be proved, launch a stream-scoped Pi terminal. New terminal and shared-profile browser launches use existing placement verification and exact, no-focus rules. Browser profiles, authenticated tabs and other windows are not inspected or closed.
-
-The three requested windows are independently positioned floating panes using exact window addresses and the target monitor's scale/reserved area. Other windows are not resized, hidden or closed. A subsequent Super+E reapplies the layout, so moving/resizing the authoring panes manually is reversible. A moved-to-another-workspace, grouped or fullscreen pane causes an explicit error instead of dragging unrelated windows or silently changing their grouping. The launcher does not switch/focus another workspace. A normal shortcut invocation focuses Neovim only if the original workspace is still active; approved agent handoffs use `--no-focus`.
+Locks/window records live under `$XDG_RUNTIME_DIR/arcane-authoring/`; port state
+under `~/.local/state/arcane-authoring/`. Shared-profile preview launches use the
+existing verified no-focus browser router. No authenticated tabs/profile storage
+are inspected or closed. Preview remains private development output, not a public
+build or release input.
 
 ## Verification
 
-The Nix check phase also runs `test_picker`: current website navigation projection,
-optional Topics/Stream pages, identity/symlink/privacy failures, no private writes,
-search, wrapping, group toggles and edge selection. `probe_picker.py` runs against
-the installed library/Python/GTK environment inside `private-x11-run`, using only
-synthetic data. It verifies actual GTK navigation, inert Enter/row activation,
-no tooltips, scroll visibility, reload/error states, and Escape dismissal, and
-saves a rendered picker image under the runner's retained artifact directory.
-
-The package's Nix check phase runs `python -m unittest -v test_authoring`: private creation, idempotency, source preservation, concurrent first use, interrupted registration recovery, exact existing-page adoption, explicit binding, broken associations, symlink rejection, private permissions/backups, identity validation, damaged-registry Dolphin fallback, real workspace-verifier missing/ambiguous ancestry and environment restoration, fractional-scale/offset three-pane geometry, PID reuse, cross-workspace refusal, duplicate windows, stable ports and repeated/missing-pane reopening without duplicate Pi/browser launches. Actual Codex parser/sidebar and browser live-save checks live with the Codex source, not this package.
+The authoring Nix check runs private entry creation, concurrency/recovery,
+read-only choice discovery, explicit same-title creation, binding preservation,
+privacy/identity failures, multi-project scope resolution, workspace handoff,
+three-pane geometry, PID/window refusal and repeated/missing-pane/new-agent reuse
+regressions. The old read-only picker has its own retained projection/navigation
+tests. Project Object tests cover picker requests, stream terminal environment,
+working/ready counts and attention navigation. The native chooser probe runs only
+inside `private-x11-run` on synthetic data; no live desktop input or new display
+server in the host namespaces is needed.

@@ -35,7 +35,7 @@ COMPACT_WIDTH = 760
 INSPECTOR_WIDTH = 1180
 WINDOW_HEIGHT = 570
 FOOTER_HINT = "j/k Move   Shift+Tab Toggle all   Space Context   n Next attention   d Details   Enter Open/Expand   x Close   a Archive"
-CREATE_FOOTER_HINT = "Ctrl+N New project   Ctrl+Shift+N New stream"
+CREATE_FOOTER_HINT = "Ctrl+N New project   Ctrl+Shift+N New stream   e Entry authoring"
 
 CSS = """
 window { background: transparent; }
@@ -270,6 +270,9 @@ class PickerApplication(Adw.Application):
         self.directory_candidates_loading = False
         self.directory_selected_path = None
         self.destructive_action_pending = False
+        self.entry_target = None
+        self.entry_loading = False
+        self.entry_launching = False
 
     def do_startup(self):
         Adw.Application.do_startup(self)
@@ -323,6 +326,7 @@ class PickerApplication(Adw.Application):
         self.stack.add_named(self.build_list_page(), "list")
         self.stack.add_named(self.build_create_page(), "create")
         self.stack.add_named(self.build_create_stream_page(), "create-stream")
+        self.stack.add_named(self.build_entry_page(), "entries")
 
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -379,6 +383,183 @@ class PickerApplication(Adw.Application):
         page.append(footer)
         self.refresh_rows()
         return page
+
+    def build_entry_page(self):
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.add_css_class('create-page')
+        self.entry_title = Gtk.Label(label='Stream entry', xalign=0)
+        self.entry_title.add_css_class('section-title')
+        page.append(self.entry_title)
+        copy = Gtk.Label(label='Open editor, stream-linked agent and live preview. Linking preserves the existing entry.',
+                         xalign=0, wrap=True)
+        copy.add_css_class('section-copy')
+        page.append(copy)
+        self.entry_search = Gtk.SearchEntry(placeholder_text='Search entries…')
+        self.entry_search.connect('search-changed', lambda _: self.filter_entry_rows())
+        page.append(self.entry_search)
+        self.entry_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, activate_on_single_click=False)
+        self.entry_list.add_css_class('directory-suggestions')
+        self.entry_list.connect('row-activated', lambda _box, _row: self.open_entry_choice())
+        scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        scroll.set_child(self.entry_list)
+        page.append(scroll)
+        self.entry_error = Gtk.Label(xalign=0, wrap=True)
+        self.entry_error.add_css_class('error')
+        page.append(self.entry_error)
+        buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label='Back')
+        cancel.connect('clicked', lambda _: self.cancel_entry_page())
+        self.entry_open_button = Gtk.Button(label='Open authoring')
+        self.entry_open_button.add_css_class('primary-button')
+        self.entry_open_button.connect('clicked', lambda _: self.open_entry_choice())
+        buttons.append(cancel)
+        buttons.append(self.entry_open_button)
+        page.append(buttons)
+        return page
+
+    def cancel_entry_page(self):
+        if self.entry_launching:
+            return
+        self.entry_target = None
+        self.show_list()
+
+    def show_selected_entry(self):
+        row = self.listbox.get_selected_row()
+        if not isinstance(row, StreamRow):
+            backend.notify_error('Select a stream before opening entry authoring')
+            return
+        self.show_entry_page(row.project, row.stream)
+
+    def show_entry_request(self):
+        try:
+            path = backend.RUNTIME_ROOT / 'entry-request.json'
+            raw = backend._read_regular_file(path, 4096)
+            if raw is None:
+                raise ValueError('Missing or unsafe entry request')
+            request = json.loads(raw[0])
+            path.unlink()
+            registry = backend.load_registry()
+            project = next(p for p in registry['projects'] if p['id'] == request['projectId'] and not p.get('archivedAt'))
+            view = backend.load_stream_registry_view(project)
+            if view['errors']:
+                raise RuntimeError('; '.join(view['errors']))
+            stream = next(s for s in view['streams'] if s['id'] == request['streamId'] and not s.get('archivedAt'))
+            self.show_window(after_place=lambda: self.show_entry_page(project, stream))
+        except Exception as error:
+            backend.notify_error(f'Could not select the stream entry: {error}')
+        return GLib.SOURCE_CONTINUE
+
+    def show_entry_page(self, project, stream):
+        if self.entry_launching:
+            return
+        self.entry_target = (project, stream)
+        target = self.entry_target
+        self.entry_loading = True
+        self.entry_open_button.set_sensitive(False)
+        self.entry_title.set_text(f"{stream['name']} · Entry")
+        self.entry_error.set_text('Loading entries…')
+        self.entry_search.set_text('')
+        self.entry_list.remove_all()
+        self.set_normal_actions_enabled(False)
+        self.stack.set_visible_child_name('entries')
+        self.entry_search.grab_focus()
+
+        def finish(choices, error):
+            if self.entry_target is not target or self.stack.get_visible_child_name() != 'entries':
+                return GLib.SOURCE_REMOVE
+            self.entry_loading = False
+            self.entry_error.set_text(error or '')
+            if error:
+                return GLib.SOURCE_REMOVE
+            linked = choices['linked']
+            values = [entry for entry in choices['entries'] if entry['id'] == linked] if linked else [None, *choices['entries']]
+            for entry in values:
+                row = Gtk.ListBoxRow()
+                row.entry_id = entry['id'] if entry else None
+                title = entry['title'] if entry else 'Create a new private draft'
+                row.search_text = title.casefold()
+                row.add_css_class('directory-suggestion')
+                label = f"Open linked entry · {title}" if linked else (f"Link · {title} · {entry['id'][:8]}" if entry else title)
+                text = Gtk.Label(label=label, xalign=0, ellipsize=3)
+                text.add_css_class('directory-path')
+                row.set_child(text)
+                self.entry_list.append(row)
+            self.filter_entry_rows()
+            self.entry_open_button.set_sensitive(bool(values))
+            return GLib.SOURCE_REMOVE
+
+        def load():
+            try:
+                result = subprocess.run(['arcane-authoring', '--choices', '--project', project['id'], '--stream', stream['id']],
+                                        capture_output=True, text=True, timeout=25, check=True)
+                choices = json.loads(result.stdout)
+                error = None
+            except Exception as failure:
+                choices = None
+                error = (getattr(failure, 'stderr', '') or str(failure)).strip()[-1000:]
+            GLib.idle_add(finish, choices, error)
+
+        threading.Thread(target=load, name='stream-entry-choices', daemon=True).start()
+
+    def filter_entry_rows(self):
+        query = self.entry_search.get_text().strip().casefold()
+        row = self.entry_list.get_first_child()
+        first = None
+        while row:
+            visible = query in row.search_text
+            row.set_visible(visible)
+            if visible and first is None:
+                first = row
+            row = row.get_next_sibling()
+        self.entry_list.select_row(first)
+
+    def move_entry_selection(self, delta):
+        rows = []
+        row = self.entry_list.get_first_child()
+        while row:
+            if row.get_visible():
+                rows.append(row)
+            row = row.get_next_sibling()
+        if rows:
+            selected = self.entry_list.get_selected_row()
+            index = rows.index(selected) if selected in rows else 0
+            self.entry_list.select_row(rows[(index + delta) % len(rows)])
+
+    def open_entry_choice(self):
+        row = self.entry_list.get_selected_row()
+        if not self.entry_target or self.entry_loading or self.entry_launching or row is None or not row.get_visible():
+            return
+        project, stream = self.entry_target
+        arguments = ['arcane-authoring', '--project', project['id'], '--stream', stream['id'], '--from-picker']
+        arguments += ['--bind-page', row.entry_id] if row.entry_id else ['--create-entry']
+        self.entry_launching = True
+        self.entry_open_button.set_sensitive(False)
+        self.entry_error.set_text('Preparing stream workspace…')
+
+        def finish(error):
+            self.entry_launching = False
+            self.entry_open_button.set_sensitive(True)
+            if error:
+                self.entry_error.set_text(error)
+                return GLib.SOURCE_REMOVE
+            try:
+                backend.enter_stream(project, stream, self.session, False)
+                subprocess.Popen(arguments, start_new_session=True)
+                self.entry_target = None
+                self.dismiss_window()
+            except Exception as failure:
+                self.entry_error.set_text(str(failure))
+            return GLib.SOURCE_REMOVE
+
+        def prepare():
+            try:
+                backend.prepare_stream_worktree(project, stream)
+                error = None
+            except Exception as failure:
+                error = str(failure)
+            GLib.idle_add(finish, error)
+
+        threading.Thread(target=prepare, name='entry-stream-preparation', daemon=True).start()
 
     def build_context_inspector(self):
         scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -1985,6 +2166,20 @@ class PickerApplication(Adw.Application):
             if suggestions_visible and keyval == Gdk.KEY_Escape:
                 self.directory_suggestions_scroll.set_visible(False)
                 return True
+        if page == 'entries':
+            if keyval == Gdk.KEY_Escape:
+                self.cancel_entry_page()
+                return True
+            if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                self.open_entry_choice()
+                return True
+            if keyval == Gdk.KEY_Down or (control and keyval == Gdk.KEY_j):
+                self.move_entry_selection(1)
+                return True
+            if keyval == Gdk.KEY_Up or (control and keyval == Gdk.KEY_k):
+                self.move_entry_selection(-1)
+                return True
+            return False
         if keyval == Gdk.KEY_Escape:
             if page in ("create", "create-stream"):
                 self.show_list()
@@ -2021,6 +2216,9 @@ class PickerApplication(Adw.Application):
             else:
                 self.toggle_selected_project()
             return True
+        if keyval == Gdk.KEY_e:
+            self.show_selected_entry()
+            return True
         if keyval == Gdk.KEY_r:
             self.resume_stream_pi()
             return True
@@ -2047,6 +2245,7 @@ def run_daemon(show_initially, close_active_workspace=False, next_attention=Fals
         return GLib.SOURCE_CONTINUE
 
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, application.show_window)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGWINCH, application.show_entry_request)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, application.request_close_active_workspace)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGHUP, application.jump_next_attention)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, application.jump_previous_attention)

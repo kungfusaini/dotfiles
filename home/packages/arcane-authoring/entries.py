@@ -98,7 +98,32 @@ def slugify(title):
     return re.sub(r'[^a-z0-9]+', '-', title).strip('-')[:80] or 'untitled'
 
 
-def ensure_entry(root, project_id, stream_id, title, bind_page=None):
+def entry_choices(root, project_id, stream_id):
+    """Read-only chooser input. Never create directories, locks or associations."""
+    root = safe_directory(root)
+    safe_directory(root / 'pages')
+    key = uuid_string(project_id) + '/' + uuid_string(stream_id)
+    catalog = json.loads(read_regular(root / 'catalog.json'))
+    if catalog.get('format') != 'arcane-private-mdx/v1' or catalog.get('private') is not True:
+        raise ValueError('Unsupported private catalog')
+    pages = catalog['pages']
+    ids = [entry['id'] for entry in pages]
+    links = catalog.get('streamEntries', {})
+    if len(ids) != len(set(ids)) or not isinstance(links, dict) or any(
+            not isinstance(k, str) or v not in ids for k, v in links.items()):
+        raise ValueError('Invalid stream associations or duplicate identities; refusing automatic repair')
+    choices = []
+    for entry in pages:
+        data, file = metadata(root, entry)
+        if not data.get('deletedAt'):
+            choices.append({'id': entry['id'], 'title': data['title'], 'file': str(file)})
+    linked = links.get(key)
+    if linked and linked not in {entry['id'] for entry in choices}:
+        raise ValueError('Linked entry is deleted; choose a repair deliberately')
+    return {'entries': sorted(choices, key=lambda entry: (entry['title'].casefold(), entry['id'])), 'linked': linked}
+
+
+def ensure_entry(root, project_id, stream_id, title, bind_page=None, *, adopt_title=True):
     root = safe_directory(root)
     project_id, stream_id = uuid_string(project_id), uuid_string(stream_id)
     if not isinstance(title, str) or not title.strip() or len(title) > 200 or any(ord(c) < 32 for c in title):
@@ -123,13 +148,15 @@ def ensure_entry(root, project_id, stream_id, title, bind_page=None):
                 raise ValueError('Stream already linked; refusing replacement')
             entry = next(e for e in pages if e['id'] == existing)
             data, file = metadata(root, entry)
+            if data.get('deletedAt'):
+                raise ValueError('Linked entry is deleted; refusing to open it')
             return {'id': existing, 'file': str(file), 'created': False, 'title': data['title']}
         if bind_page:
             uuid_string(bind_page)
             choices = [e for e in pages if e['id'] == bind_page]
         else:
             # Adopt a unique exact title, not a fuzzy match or a rewritten identity.
-            choices = [e for e in pages if metadata(root, e)[0]['title'].casefold() == title.casefold()]
+            choices = [e for e in pages if adopt_title and metadata(root, e)[0]['title'].casefold() == title.casefold()]
         if len(choices) > 1:
             raise ValueError('Ambiguous existing title; bind the intended stable page ID explicitly')
         if bind_page and not choices:
@@ -138,6 +165,8 @@ def ensure_entry(root, project_id, stream_id, title, bind_page=None):
         if choices:
             entry = choices[0]
             data, file = metadata(root, entry)
+            if data.get('deletedAt'):
+                raise ValueError('Selected entry is deleted; reload the chooser')
         else:
             page_id = str(uuid.uuid5(uuid.UUID(project_id), 'codex-stream:' + stream_id))
             entry = {'id': page_id, 'directory': 'stream--' + page_id}

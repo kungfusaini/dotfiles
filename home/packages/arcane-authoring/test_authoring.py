@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 import uuid
@@ -56,6 +58,23 @@ class EntryTests(unittest.TestCase):
         self.assertEqual((self.root / 'catalog.json').read_bytes(), catalog_before)
         self.assertEqual(json.loads(catalog_before)['preserved'], {'unknown': True})
 
+    def test_choices_are_read_only_and_explicit_create_does_not_adopt_a_title(self):
+        before = {p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        self.assertEqual(entries.entry_choices(self.root, PROJECT, STREAM), {'entries': [], 'linked': None})
+        self.assertEqual({p.relative_to(self.root): p.read_bytes() for p in self.root.rglob('*') if p.is_file()}, before)
+        self.assertFalse((self.root / '.stream-entry.lock').exists())
+        first = self.ensure()
+        second_stream = str(uuid.uuid4())
+        second = entries.ensure_entry(self.root, PROJECT, second_stream, 'An experiment', adopt_title=False)
+        self.assertNotEqual(first['id'], second['id'])
+        choices = entries.entry_choices(self.root, PROJECT, STREAM)
+        self.assertEqual(choices['linked'], first['id'])
+        self.assertEqual(len(choices['entries']), 2)
+        file = Path(first['file'])
+        file.write_text(file.read_text().replace('deletedAt: null', 'deletedAt: 123'))
+        with self.assertRaisesRegex(ValueError, 'deleted'):
+            entries.entry_choices(self.root, PROJECT, STREAM)
+
     def test_concurrent_creation_produces_exactly_one_page(self):
         with ProcessPoolExecutor(max_workers=4) as workers:
             results = list(workers.map(create_worker, [str(self.root)] * 8))
@@ -96,6 +115,21 @@ class EntryTests(unittest.TestCase):
         self.assertEqual(file.read_bytes(), before)
         with self.assertRaisesRegex(ValueError, 'already linked'):
             self.ensure(bind_page=str(uuid.uuid4()))
+
+    def test_deleted_stale_selection_and_existing_link_fail_without_catalog_writes(self):
+        result = self.ensure()
+        choices = entries.entry_choices(self.root, PROJECT, str(uuid.uuid4()))
+        self.assertEqual(choices['entries'][0]['id'], result['id'])
+        file = Path(result['file'])
+        file.write_text(file.read_text().replace('deletedAt: null', 'deletedAt: 123'))
+        catalog = (self.root / 'catalog.json').read_bytes()
+        deleted_source = file.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'Selected entry is deleted'):
+            entries.ensure_entry(self.root, PROJECT, str(uuid.uuid4()), 'New context', bind_page=result['id'])
+        with self.assertRaisesRegex(ValueError, 'Linked entry is deleted'):
+            self.ensure()
+        self.assertEqual((self.root / 'catalog.json').read_bytes(), catalog)
+        self.assertEqual(file.read_bytes(), deleted_source)
 
     def test_broken_association_is_not_replaced(self):
         catalog = self.catalog | {'streamEntries': {PROJECT + '/' + STREAM: str(uuid.uuid4())}}
@@ -182,16 +216,16 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'repair'):
                 app.resolve_scope(workspace='Arcane Codex · Demo')
 
-    def test_damaged_project_registry_keeps_dolphin_but_refuses_explicit_scope(self):
+    def test_damaged_project_registry_opens_picker_but_refuses_explicit_scope(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(app, 'DATA', Path(directory)):
             for content in (b'{', json.dumps({'version': 1, 'projects': [{'id': 'invalid'}]}).encode(), b'\xff'):
                 (Path(directory) / 'projects.json').write_bytes(content)
                 with self.subTest(content=content), \
                      patch.object(app, 'query', return_value={'name': 'Other project · Stream'}), \
-                     patch.object(app.subprocess, 'Popen') as launch, \
+                     patch.object(app, 'run') as launch, \
                      patch.object(app, 'ensure_entry') as create:
                     app.open_view(argparse.Namespace(stream=None))
-                    launch.assert_called_once_with(['dolphin'], start_new_session=True)
+                    launch.assert_called_once_with(['project-picker'])
                     create.assert_not_called()
                     with self.assertRaises((app.RegistryError, UnicodeDecodeError)):
                         app.resolve_scope(stream_id=STREAM)
@@ -281,6 +315,100 @@ class DesktopTests(unittest.TestCase):
             app.launch_terminal(['kitty'], 'arcane-nvim-demo', target)
             verify.assert_called_once_with(target)
 
+    def test_unlinked_hotkey_requests_project_picker_without_content_writes_or_windows(self):
+        args = argparse.Namespace(stream=None, bind_page=None)
+        with patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM, 'name': 'Demo'}, 'Arcane Codex · Demo')), \
+             patch.object(app, 'query', return_value={'name': 'Arcane Codex · Demo'}), \
+             patch.object(app, 'entry_choices', return_value={'linked': None}), \
+             patch.object(app, 'run') as run, patch.object(app, 'private_directory') as mkdir, \
+             patch.object(app, 'ensure_entry') as create:
+            app.open_view(args)
+            run.assert_called_once_with(['project-picker', '--entries', '--project-id', PROJECT, '--stream-id', STREAM])
+            create.assert_not_called()
+            mkdir.assert_not_called()
+
+    def test_picker_handoff_refuses_an_unrelated_workspace_before_reading_or_binding(self):
+        args = argparse.Namespace(stream=STREAM, from_picker=True, bind_page=STREAM)
+        with patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM, 'name': 'Demo'}, 'Arcane Codex · Demo')), \
+             patch.object(app, 'verify_picker_handoff', side_effect=ValueError('not the current stream')), \
+             patch.object(app, 'entry_choices') as choices:
+            with self.assertRaisesRegex(ValueError, 'current stream'):
+                app.open_view(args)
+            choices.assert_not_called()
+
+    def test_detached_picker_handoff_cannot_be_retargeted_by_reopened_picker_ancestor(self):
+        source = os.environ.get('PROJECT_WORKSPACE_EXEC_SOURCE',
+            str(Path(__file__).resolve().parents[1] / 'project-object/bin/project-workspace-exec'))
+        program = '''
+import os, runpy
+import authoring
+picker_pid = os.getppid()
+authoring.detach_picker_handoff()
+api = runpy.run_path(os.environ['PROBE_WORKSPACE_SOURCE'])
+os.environ['PROJECT_OBJECT_WORKSPACE_NAME'] = 'Selected stream'
+assert picker_pid not in api['ancestor_pids']()
+assert api['invoking_workspace']([{'pid': picker_pid, 'workspace': {'name': 'Picker reopened elsewhere'}}]) == 'Selected stream'
+print('detached target preserved', flush=True)
+'''
+        result = subprocess.run([sys.executable, '-c', program], cwd=Path(__file__).parent,
+                                env={**os.environ, 'PROBE_WORKSPACE_SOURCE': source},
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('detached target preserved', result.stdout)
+
+    def test_picker_handoff_checks_real_parent_generation_and_current_workspace(self):
+        source = '/package/bin/.project-picker-gui-wrapped'
+        record = {'pid': 100, 'command': source}
+        with patch.object(app.shutil, 'which', return_value='/package/bin/project-picker-gui'), \
+             patch.object(app.os, 'getppid', return_value=100), \
+             patch.object(app, 'read_regular', side_effect=lambda _: json.dumps(record).encode()), \
+             patch.object(Path, 'read_bytes', return_value=b'/python\x00' + source.encode() + b'\x00'), \
+             patch.object(app, 'query', return_value={'name': 'Target'}):
+            app.verify_picker_handoff('Target')
+            with self.assertRaisesRegex(ValueError, 'current stream'):
+                app.verify_picker_handoff('Other')
+            record['pid'] = 101
+            with self.assertRaisesRegex(ValueError, 'verified project picker'):
+                app.verify_picker_handoff('Target')
+            record['pid'] = 100
+            record['command'] = '/other/generation/project-picker-gui'
+            with self.assertRaisesRegex(ValueError, 'verified project picker'):
+                app.verify_picker_handoff('Target')
+
+    def test_hotkey_resolves_streams_outside_codex_and_refuses_ambiguous_workspace_names(self):
+        other = {'id': str(uuid.uuid4()), 'name': 'Other'}
+        stream = {'id': str(uuid.uuid4()), 'name': 'Demo'}
+        with patch.object(app, 'PROJECT', PROJECT), \
+             patch.object(app, 'read_registry', return_value=({'projects': [other]}, False)), \
+             patch.object(app, 'read_stream_registry_view', return_value={'errors': [], 'streams': [stream]}):
+            self.assertEqual(app.resolve_scope(workspace='Other · Demo'), (other, stream, 'Other · Demo'))
+            self.assertEqual(app.PROJECT, other['id'])
+            spec = app.server_spec(stream, Path('/host'), 44101)
+            self.assertEqual(spec['projectId'], other['id'])
+        with patch.object(app, 'read_registry', return_value=({'projects': [other, other | {'id': str(uuid.uuid4())}]}, False)), \
+             patch.object(app, 'read_stream_registry_view', return_value={'errors': [], 'streams': [stream]}):
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                app.resolve_scope(workspace='Other · Demo')
+
+    def test_find_pi_requires_live_matching_stream_and_unique_workspace_window(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'PROJECT_OBJECT_RUNTIME_DIR': directory}):
+            activity = Path(directory) / 'pi-activity'
+            activity.mkdir()
+            client = self.client(role='kitty')
+            record = {'projectId': PROJECT, 'streamId': STREAM, 'pid': 100, 'processStartTime': '111',
+                      'kittyPid': 123, 'kittyStartTime': '111'}
+            file = activity / '100.json'
+            with patch.object(app, 'process_start', return_value='111'):
+                for changes, clients, expected in (
+                    ({}, [client], client), ({'streamId': str(uuid.uuid4())}, [client], None),
+                    ({'projectId': str(uuid.uuid4())}, [client], None),
+                    ({'processStartTime': 'stale'}, [client], None),
+                    ({}, [client | {'workspace': {'name': 'Other'}}], None),
+                    ({}, [client, client | {'address': '0x456'}], None),
+                ):
+                    entries.atomic_write(file, record | changes)
+                    self.assertEqual(app.find_pi(STREAM, 'Arcane Codex · Demo', clients), expected)
+
     def test_stable_distinct_ports_survive_reopen(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(app, 'STATE', Path(directory)):
             first = app.allocate_port(STREAM)
@@ -312,9 +440,10 @@ class DesktopTests(unittest.TestCase):
                  patch.object(app, 'resolve_scope', return_value=({}, stream, workspace)), \
                  patch.object(app, 'select_code', return_value=root), \
                  patch.object(app, 'verify_invoking_workspace'), \
+                 patch.object(app, 'entry_choices', return_value={'linked': STREAM}), \
                  patch.object(app, 'ensure_entry', return_value={'id': STREAM, 'file': str(root / 'index.mdx')}), \
                  patch.object(app, 'ensure_server', return_value=44100) as server, \
-                 patch.object(app, 'find_pi', return_value=pi), \
+                 patch.object(app, 'find_pi', return_value=pi) as find, \
                  patch.object(app, 'query', side_effect=query), \
                  patch.object(app, 'process_start', return_value='111'), \
                  patch.object(app, 'launch_terminal', side_effect=launch) as terminal, \
@@ -335,6 +464,25 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(terminal.call_count, 2)
                 self.assertTrue(terminal.call_args.kwargs['from_hotkey'])
                 self.assertEqual(len(clients), 3)
+                # No existing agent: use the normal identity-preserving terminal,
+                # with the entry folder as cwd, not a bare kitty/standalone Pi.
+                clients.clear()
+                find.return_value = None
+                app.open_view(args)
+                agent = next(call for call in terminal.call_args_list if call.args[0][0] == 'project-terminal')
+                self.assertEqual(agent.args[0], ['project-terminal', '--project-id', PROJECT, '--stream-id', STREAM,
+                    '--class', 'arcane-pi-' + STREAM, '--directory', str(root), '--', 'pi'])
+                self.assertEqual(agent.args[2], workspace)
+                self.assertTrue(agent.kwargs['from_hotkey'])
+                before = terminal.call_count
+                # A newly started class without a verified activity record must
+                # not be adopted as an agent, or duplicated on a quick reopen.
+                with self.assertRaisesRegex(ValueError, 'activity record'):
+                    app.open_view(args)
+                self.assertEqual(terminal.call_count, before)
+                find.return_value = arrange.call_args.args[0]['pi']
+                app.open_view(args)
+                self.assertEqual(terminal.call_count, before)
 
 
 if __name__ == '__main__':

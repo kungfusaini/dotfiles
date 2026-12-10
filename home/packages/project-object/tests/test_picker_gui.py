@@ -278,7 +278,7 @@ class PickerGuiSourceTests(unittest.TestCase):
 
         self.assertEqual(
             constants["CREATE_FOOTER_HINT"],
-            "Ctrl+N New project   Ctrl+Shift+N New stream",
+            "Ctrl+N New project   Ctrl+Shift+N New stream   e Entry authoring",
         )
         self.assertIn("Gtk.Label(label=CREATE_FOOTER_HINT", source)
 

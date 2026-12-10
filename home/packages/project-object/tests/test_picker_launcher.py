@@ -67,6 +67,32 @@ class PickerLauncherTests(unittest.TestCase):
         dismiss.assert_not_called()
         kill.assert_called_once_with(42, self.launcher.signal.SIGUSR2)
 
+    def test_entry_request_preserves_explicit_scope_and_wakes_without_toggling(self):
+        project, stream = '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'
+        argv = ['project-picker', '--entries', '--project-id', project, '--stream-id', stream]
+        for running in (True, False):
+            with self.subTest(running=running), mock.patch.object(sys, 'argv', argv), \
+                 mock.patch.object(self.launcher, 'running_daemon', side_effect=[42] if running else [None, 42]), \
+                 mock.patch.object(self.launcher, 'dismiss_existing_picker') as dismiss, \
+                 mock.patch.object(self.launcher, 'start_daemon') as start, \
+                 mock.patch.object(self.launcher.os, 'kill') as kill:
+                self.launcher.main()
+                dismiss.assert_not_called()
+                kill.assert_called_once_with(42, signal.SIGWINCH)
+                if running:
+                    start.assert_not_called()
+                else:
+                    start.assert_called_once_with(show=False)
+                path = self.launcher.RUNTIME_ROOT / 'entry-request.json'
+                self.assertEqual(json.loads(path.read_text()), {'projectId': project, 'streamId': stream})
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_entry_request_rejects_invalid_identity_before_creating_runtime(self):
+        with mock.patch.object(sys, 'argv', ['project-picker', '--entries', '--project-id', '../bad', '--stream-id', 'bad']):
+            with self.assertRaises(ValueError):
+                self.launcher.main()
+        self.assertFalse(self.launcher.RUNTIME_ROOT.exists())
+
     def test_close_active_workspace_starts_hidden_daemon_with_action_when_missing(self):
         with mock.patch.object(sys, "argv", ["project-picker", "--close-active-workspace"]), \
              mock.patch.object(self.launcher, "running_daemon", return_value=None), \

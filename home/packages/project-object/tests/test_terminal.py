@@ -83,6 +83,18 @@ Path(os.environ['CAPTURE']).write_text(json.dumps({'argv': sys.argv[1:], 'env': 
         self.assertEqual(captured["argv"][:2], ["--directory", str(self.main)])
         self.assertIn(f"/streams/{stream_id}/pi-sessions", captured["env"]["PI_CODING_AGENT_SESSION_DIR"])
         self.assertNotEqual(captured["env"]["PI_CODING_AGENT_SESSION_DIR"], str(self.state / "projects" / self.project_id / "pi-sessions"))
+        # Entry authoring changes cwd, not stream identity or session storage.
+        entry = self.root / 'entry folder'
+        entry.mkdir()
+        subprocess.run([str(TERMINAL), '--project-id', self.project_id, '--stream-id', stream_id,
+                        '--class', 'arcane-pi-' + stream_id, '--directory', str(entry), '--', 'pi'],
+                       env=self.environment(), check=True)
+        authoring = json.loads(self.capture.read_text())
+        self.assertEqual(authoring['env'], captured['env'])
+        self.assertEqual(authoring['argv'].count('--directory'), 1)
+        position = authoring['argv'].index('--directory')
+        self.assertEqual(authoring['argv'][position + 1], str(entry))
+        self.assertEqual(authoring['argv'][-2:], ['--', 'pi'])
 
     def test_direct_detached_terminal_warns_and_preserves_checkout(self):
         stream_id = str(uuid.uuid4())

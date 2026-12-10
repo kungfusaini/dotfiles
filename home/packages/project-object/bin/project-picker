@@ -9,6 +9,8 @@ import signal
 import subprocess
 import sys
 import time
+import tempfile
+import uuid
 
 HOME = Path.home()
 RUNTIME_ROOT = Path(os.environ.get("PROJECT_OBJECT_RUNTIME_DIR", Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/project-object-{os.getuid()}")) / "project-object"))
@@ -97,6 +99,16 @@ def main():
     next_attention = "--next-attention" in sys.argv[1:]
     previous_attention = "--previous-attention" in sys.argv[1:]
     close_active_workspace = "--close-active-workspace" in sys.argv[1:]
+    entries = "--entries" in sys.argv[1:]
+    entry_request = None
+    if entries:
+        def argument(name):
+            position = sys.argv.index(name)
+            value = sys.argv[position + 1]
+            if str(uuid.UUID(value)) != value:
+                raise ValueError('Expected a canonical UUID')
+            return value
+        entry_request = {"projectId": argument('--project-id'), "streamId": argument('--stream-id')}
     RUNTIME_ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     RUNTIME_ROOT.chmod(0o700)
     lock_fd = os.open(START_LOCK_PATH, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
@@ -104,6 +116,22 @@ def main():
         os.fchmod(lock_fd, 0o600)
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
         pid = running_daemon()
+        if entries:
+            if pid is None:
+                start_daemon(show=False)
+                pid = running_daemon()
+            if pid is None:
+                raise RuntimeError('Project picker did not become ready')
+            descriptor, temporary = tempfile.mkstemp(prefix='.entry-request-', dir=RUNTIME_ROOT)
+            try:
+                with os.fdopen(descriptor, 'w') as file:
+                    json.dump(entry_request, file)
+                os.replace(temporary, RUNTIME_ROOT / 'entry-request.json')
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+            os.kill(pid, signal.SIGWINCH)
+            return
         if pid:
             if previous_attention:
                 os.kill(pid, signal.SIGINT)

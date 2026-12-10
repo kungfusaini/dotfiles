@@ -14,7 +14,7 @@ import sys
 import time
 from urllib.request import urlopen
 
-from entries import atomic_write, ensure_entry, locked, read_regular, safe_directory, uuid_string
+from entries import atomic_write, ensure_entry, entry_choices, locked, read_regular, safe_directory, uuid_string
 from hyprland_control import desktop_argv, rule_args
 from project_object import RegistryError, read_registry, read_stream_registry_view, stream_workspace_name
 from agent_browser import app_launch_matches
@@ -51,6 +51,7 @@ def desktop(operation, argument):
 
 
 def resolve_scope(workspace=None, stream_id=None):
+    global PROJECT
     try:
         registry, _ = read_registry(DATA / 'projects.json', DATA)
     except (OSError, RegistryError, UnicodeDecodeError):
@@ -59,24 +60,21 @@ def resolve_scope(workspace=None, stream_id=None):
         if stream_id:
             raise
         return None
-    project = next((p for p in registry['projects'] if p['id'] == PROJECT and not p.get('archivedAt')), None)
-    if not project:
-        if stream_id:
-            raise ValueError('Arcane Codex is missing or archived')
-        return None
-    if not stream_id and not (workspace or '').startswith(project['name'] + ' · '):
-        return None
-    view = read_stream_registry_view(DATA, project)
-    if view.get('errors'):
-        # Never fall back to creating content for a quarantined/ambiguous stream.
-        raise ValueError('Stream registry needs repair: ' + '; '.join(view['errors']))
-    matches = [s for s in view['streams'] if not s.get('archivedAt') and
-               (s['id'] == stream_id if stream_id else stream_workspace_name(project['name'], s['name']) == workspace)]
+    projects = [p for p in registry['projects'] if not p.get('archivedAt') and
+                (p['id'] == PROJECT if stream_id else (workspace or '').startswith(p['name'] + ' · '))]
+    matches = []
+    for project in projects:
+        view = read_stream_registry_view(DATA, project)
+        if view.get('errors'):
+            raise ValueError('Stream registry needs repair: ' + '; '.join(view['errors']))
+        matches.extend((project, s) for s in view['streams'] if not s.get('archivedAt') and
+                       (s['id'] == stream_id if stream_id else stream_workspace_name(project['name'], s['name']) == workspace))
     if len(matches) != 1:
-        if stream_id:
-            raise ValueError('Unknown or ambiguous stream')
+        if stream_id or matches:
+            raise ValueError('Unknown or ambiguous active project/stream')
         return None
-    stream = matches[0]
+    project, stream = matches[0]
+    PROJECT = project['id']
     return project, stream, stream_workspace_name(project['name'], stream['name'])
 
 
@@ -222,7 +220,7 @@ def server_ready(port, spec):
 def ensure_server(stream, code):
     port = allocate_port(stream['id'])
     spec_file = RUNTIME / (stream['id'] + '.server.json')
-    spec = {'streamId': stream['id'], 'code': str(code), 'content': str(CONTENT), 'port': port}
+    spec = server_spec(stream, code, port)
     unit = 'arcane-authoring-preview@' + stream['id'] + '.service'
     active = run(['systemctl', '--user', 'show', unit, '--property=ActiveState', '--value']).strip()
     if active in ('active', 'activating'):
@@ -247,13 +245,23 @@ def ensure_server(stream, code):
     raise RuntimeError('Preview startup timed out; inspect journalctl --user -u ' + unit)
 
 
+def server_spec(stream, code, port):
+    spec = {'streamId': stream['id'], 'code': str(code), 'content': str(CONTENT), 'port': port}
+    # Preserve running Codex preview specs; other projects use the same shared host.
+    if PROJECT != '8e1b4cba-4b71-4b0c-902b-9ea9ea57bbc3':
+        spec['projectId'] = PROJECT
+    return spec
+
+
 def serve(stream_id):
+    global PROJECT
     uuid_string(stream_id)
     safe_directory(RUNTIME)
     spec = json.loads(read_regular(RUNTIME / (stream_id + '.server.json')))
+    PROJECT = uuid_string(spec.get('projectId', '8e1b4cba-4b71-4b0c-902b-9ea9ea57bbc3'))
     _, stream, _ = resolve_scope(stream_id=stream_id)
     code = select_code(stream)
-    if spec != {'streamId': stream_id, 'code': str(code), 'content': str(CONTENT), 'port': allocate_port(stream_id)}:
+    if spec != server_spec(stream, code, allocate_port(stream_id)):
         raise ValueError('Preview request does not match the registered stream')
     workspace = code / 'workspace'
     if not (workspace / 'node_modules').exists():
@@ -299,6 +307,40 @@ def verify_invoking_workspace(workspace):
         raise ValueError('Explicit stream does not match the invoking terminal workspace; refusing to launch')
 
 
+def verify_picker_handoff(workspace):
+    """A picker handoff must actually be a child of this generation's daemon."""
+    gui = Path(shutil.which('project-picker-gui') or '/missing/project-picker-gui').resolve()
+    source = gui.with_name('.project-picker-gui-wrapped')
+    allowed = {str(gui), str(source)}
+    runtime = Path(os.environ.get('PROJECT_OBJECT_RUNTIME_DIR', str(RUNTIME.parent / 'project-object')))
+    record = json.loads(read_regular(runtime / 'picker-gui.json'))
+    parent = os.getppid()
+    command = record.get('command')
+    argv = (Path('/proc') / str(parent) / 'cmdline').read_bytes().split(b'\0')
+    if (record.get('pid') != parent or command not in allowed or os.fsencode(command) not in argv):
+        raise ValueError('Entry handoff must come from the verified project picker')
+    if query('activeworkspace')['name'] != workspace:
+        raise ValueError('Picker target is not the current stream workspace')
+
+
+def detach_picker_handoff():
+    # The daemon can be shown on another workspace while Next starts. Do not
+    # let that later GUI window become the launch helper's invoking ancestor.
+    # Verify the picker first, then detach this one authoring operation; normal
+    # agent handoffs retain their invoking-terminal ancestry checks.
+    parent = os.getpid()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if os.fork():
+        os._exit(0)
+    os.setsid()
+    deadline = time.monotonic() + 5
+    while os.getppid() == parent:
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Could not detach authoring from the picker')
+        time.sleep(.01)
+
+
 def launch_terminal(args, class_name, workspace, *, from_hotkey=False):
     # A compositor hotkey has no terminal ancestor; open_view captures its
     # workspace once. Explicit stream handoffs must prove terminal ownership.
@@ -331,20 +373,30 @@ def open_view(args):
     workspace = query('activeworkspace')['name'] if not args.stream else None
     scope = resolve_scope(workspace=workspace, stream_id=args.stream)
     if scope is None:
-        subprocess.Popen(['dolphin'], start_new_session=True)
+        run(['project-picker'])
         return
     _, stream, workspace = scope
     if any(c in workspace for c in ';[],\r\n\0'):
         raise ValueError('Workspace name cannot be represented safely')
+    from_picker = getattr(args, 'from_picker', False)
     if args.stream:
-        verify_invoking_workspace(workspace)
+        if from_picker:
+            verify_picker_handoff(workspace)
+            detach_picker_handoff()
+        else:
+            verify_invoking_workspace(workspace)
+    choices = entry_choices(CONTENT, PROJECT, stream['id'])
+    if not choices['linked'] and not args.bind_page and not getattr(args, 'create_entry', False):
+        run(['project-picker', '--entries', '--project-id', PROJECT, '--stream-id', stream['id']])
+        return
     private_directory(RUNTIME)
     private_directory(STATE)
     with locked(RUNTIME / (stream['id'] + '.lock'), nonblocking=True):
         state_file = RUNTIME / (stream['id'] + '.windows.json')
         state = json.loads(read_regular(state_file)) if state_file.exists() else {}
         code = select_code(stream)
-        entry = ensure_entry(CONTENT, PROJECT, stream['id'], stream['name'], args.bind_page)
+        entry = ensure_entry(CONTENT, PROJECT, stream['id'], stream['name'], args.bind_page,
+                             adopt_title=not getattr(args, 'create_entry', False))
         print(json.dumps({'entry': entry}), flush=True)
         port = ensure_server(stream, code)
         # Stable UUID route is deliberately supported by Codex's existing reader.
@@ -355,10 +407,14 @@ def open_view(args):
         pi = find_pi(stream['id'], workspace, clients, preferred)
         pi_class = 'arcane-pi-' + stream['id']
         if pi is None:
-            pi = exact_class(clients, pi_class, workspace)
+            candidate = exact_class(clients, pi_class, workspace)
+            if candidate is not None:
+                # A class name alone is not evidence that this is a scoped agent.
+                raise ValueError('Authoring agent has no verified activity record yet; retry after it starts')
         if pi is None:
             pi = launch_terminal(['project-terminal', '--project-id', PROJECT, '--stream-id', stream['id'],
-                                 '--class', pi_class, '--', 'pi'], pi_class, workspace, from_hotkey=not args.stream)
+                                 '--class', pi_class, '--directory', str(Path(entry['file']).parent), '--', 'pi'], pi_class, workspace,
+                                 from_hotkey=not args.stream or from_picker)
         state['pi'] = record_window(pi)
         atomic_write(state_file, state)
         nvim_class = 'arcane-nvim-' + stream['id']
@@ -366,7 +422,7 @@ def open_view(args):
         if nvim is None:
             nvim = launch_terminal(['kitty', '--class', nvim_class, '--title', 'Codex · ' + stream['name'],
                                     '--directory', str(Path(entry['file']).parent), '--', 'nvim',
-                                    '--listen', str(RUNTIME / (stream['id'] + '.nvim.sock')), '--', entry['file']], nvim_class, workspace, from_hotkey=not args.stream)
+                                    '--listen', str(RUNTIME / (stream['id'] + '.nvim.sock')), '--', entry['file']], nvim_class, workspace, from_hotkey=not args.stream or from_picker)
         state['nvim'] = record_window(nvim)
         atomic_write(state_file, state)
         preview = same_window(state.get('preview'), query('clients'), workspace)
@@ -399,16 +455,30 @@ def open_view(args):
 
 
 def main():
+    global PROJECT
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--project', help='Owning project UUID (defaults to Arcane Codex for explicit stream calls)')
     parser.add_argument('--stream', help='Explicit stream UUID for an approved agent handoff')
+    parser.add_argument('--choices', action='store_true', help='Read-only JSON entry choices for the project picker')
+    parser.add_argument('--create-entry', action='store_true', help='Explicitly create a new private draft for this stream')
+    parser.add_argument('--from-picker', action='store_true', help='Picker handoff; requires the current target workspace')
     parser.add_argument('--bind-page', help='Use this existing stable page UUID without rewriting its source')
     parser.add_argument('--no-focus', action='store_true')
     parser.add_argument('--entry-only', action='store_true', help='Create/reuse the explicit stream entry without launching UI')
     parser.add_argument('--serve', metavar='STREAM_UUID', help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        if args.serve:
+        if args.project:
+            PROJECT = uuid_string(args.project)
+            if not args.stream:
+                raise ValueError('--project requires --stream')
+        if args.choices:
+            if not args.stream:
+                raise ValueError('--choices requires --stream')
+            _, stream, _ = resolve_scope(stream_id=args.stream)
+            print(json.dumps(entry_choices(CONTENT, PROJECT, stream['id'])))
+        elif args.serve:
             serve(args.serve)
         elif args.entry_only:
             if not args.stream:
@@ -421,7 +491,7 @@ def main():
         print('arcane-authoring: this stream is already opening', flush=True)
     except Exception as error:
         print('arcane-authoring: ' + str(error), file=sys.stderr)
-        if not args.entry_only and not args.serve:
+        if not args.entry_only and not args.serve and not args.choices:
             subprocess.run(['notify-send', '--app-name=Codex authoring', 'Could not open Codex authoring', str(error)], check=False)
         return 1
     return 0
