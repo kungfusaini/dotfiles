@@ -25,6 +25,7 @@ class PickerGuiSourceTests(unittest.TestCase):
             project_scope=lambda p: p["id"], stream_scope=lambda p, s: (p["id"], s["id"]),
             workspace_name=lambda p: p["name"], stream_workspace_name=lambda p, s: f'{p["name"]} · {s["name"]}',
             project_browser_workspace_name=lambda p: p["name"] + " Browser",
+            scope_workspace_names=lambda p, s=None: (f"{p['name']} · {s['name']}", f"{p['name']} · {s['name']} · Editor") if s else (p['name'],),
         )
         namespace = {"backend": backend, "subprocess": subprocess, "GLib": SimpleNamespace(SOURCE_CONTINUE=True)}
         exec(compile(ast.fix_missing_locations(ast.Module(body=methods, type_ignores=[])), GUI_SOURCE, "exec"), namespace)
@@ -298,7 +299,7 @@ class PickerGuiSourceTests(unittest.TestCase):
 
         self.assertIn("backend.active_workspace_name()", close_active)
         self.assertIn("backend.workspace_name(project) == active_workspace", close_active)
-        self.assertIn("backend.stream_workspace_name(project, item) == active_workspace", close_active)
+        self.assertIn("active_workspace in backend.scope_workspace_names(project, item)", close_active)
         self.assertIn("if self.destructive_action_pending", close_active)
         self.assertIn("self.show_window(after_place=present_confirmation)", close_active)
         self.assertIn("self.request_close_workspace()", close_active)
@@ -600,6 +601,7 @@ class PickerGuiSourceTests(unittest.TestCase):
         backend.stream_scope.side_effect = lambda p, s: {"kind": "stream", "projectId": p["id"], "streamId": s["id"]}
         backend.workspace_name.side_effect = lambda p: p["id"]
         backend.stream_workspace_name.side_effect = lambda p, s: p["id"] + "/" + s["id"]
+        backend.scope_workspace_names.side_effect = lambda p, s=None: (backend.stream_workspace_name(p, s), backend.stream_workspace_name(p, s) + ' · Editor') if s else (backend.workspace_name(p),)
         backend.scope_is_open.side_effect = lambda session, scope: scope not in closed
         backend.run.return_value.returncode = 0
         namespace = {"backend": backend, "GLib": SimpleNamespace(SOURCE_CONTINUE=True)}
@@ -699,6 +701,7 @@ class PickerGuiSourceTests(unittest.TestCase):
         backend.stream_scope.side_effect = lambda p, s: {"kind": "stream", "projectId": p["id"], "streamId": s["id"]}
         backend.workspace_name.side_effect = lambda p: p["id"]
         backend.stream_workspace_name.side_effect = lambda p, s: p["id"] + "/" + s["id"]
+        backend.scope_workspace_names.side_effect = lambda p, s=None: (backend.stream_workspace_name(p, s), backend.stream_workspace_name(p, s) + ' · Editor') if s else (backend.workspace_name(p),)
         backend.scope_is_open.side_effect = lambda session, scope: scope in session["openWorkspaces"]
         namespace = {"backend": backend, "GLib": mock.Mock()}
         exec(compile(ast.fix_missing_locations(ast.Module(body=methods, type_ignores=[])), GUI_SOURCE, "exec"), namespace)

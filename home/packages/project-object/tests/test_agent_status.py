@@ -196,10 +196,12 @@ class AgentStatusTests(unittest.TestCase):
         tree = ast.parse((ROOT / "bin" / "project-picker-gui").read_text())
         picker = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "PickerApplication")
         method = copy.deepcopy(next(n for n in picker.body if isinstance(n, ast.FunctionDef) and n.name == "load_agent_activity"))
-        namespace = {"backend": self.backend}
+        from attention_stack import AttentionStack
+        namespace = {"backend": self.backend, 'AttentionStack': AttentionStack}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[method], type_ignores=[])), "gui", "exec"), namespace)
         app = SimpleNamespace(registry=self.registry)
-        self.assertEqual(namespace[method.name](app), {("p", "s"): {"working", "idle"}})
+        with mock.patch.object(self.backend, 'hypr_json', return_value=[]):
+            self.assertEqual(namespace[method.name](app), {("p", "s"): {"working", "idle"}})
         self.assertEqual(len(app.loaded_agent_completions[("p", "s")]), 3)
 
     def test_cli_emits_one_json_sample_and_does_not_create_state(self):

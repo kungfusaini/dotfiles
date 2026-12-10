@@ -16,6 +16,13 @@ For example:
 Elijah · Forecast Bench
 ```
 
+A stream can additionally own one authoring companion named
+`<Project name> · <Stream name> · Editor`. Super+E toggles between that companion
+and the stream's main workspace. This is a second window location, not a new
+stream, task store or Pi session namespace. Its editor, stream-linked agent and
+preview are reused there. The Browser companion remains one per **project**,
+shared across its streams; it is not duplicated per Editor.
+
 Waybar remains generic and displays the literal Hyprland workspace name.
 
 Old-system stream migration is explicitly deferred.
@@ -104,7 +111,7 @@ The project workspace and each stream workspace can be opened and closed indepen
 
 A stream may be initialized once with `/init [optional goal]`. Initialization creates only the minimum durable orientation state and records `.project-object-initialized.json` in the stream home. Existing artifacts and worklog entries are preserved and incorporated; only the completed marker blocks another `/init`. Initialization does not begin substantive work, perform remote operations, or edit project-level artifacts.
 
-Opening a stream creates or focuses its derived named workspace and launches a stream-aware terminal or Pi session. Closing a stream must preserve artifacts and session history, capture restoration evidence, and avoid silently terminating active work.
+Opening a stream creates or focuses its derived named workspace and launches a stream-aware terminal or Pi session. Closing a stream must preserve artifacts and session history, capture restoration evidence, and avoid silently terminating active work. Snapshot, working-agent/quiescence checks and closure include both its main and Editor locations. An active Editor alone keeps the stream open. Editor Pi sessions are retained for reopening in Editor rather than restored onto main. Authoring operations and close/archive share a per-stream lock, held through lifecycle registry updates, so a delayed startup cannot resurrect an archived stream. Workspace-role collisions are rejected in both directions before capture or closure. Normal scope activity includes both locations; attention navigation uses the ready agent's proven actual window location.
 
 Renaming an open project or stream must conflict-check and rename its live workspace as part of one operation.
 

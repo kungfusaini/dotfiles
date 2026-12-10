@@ -21,6 +21,7 @@ from project_object import (  # noqa: E402
     stream_home,
     stream_session_directory,
     stream_workspace_name,
+    stream_workspace_names,
     verify_worktree_checkout,
 )
 
@@ -73,11 +74,11 @@ def resolve_scope(project_id, stream_id, workspace=None):
             prefix = candidate["name"] + STREAM_WORKSPACE_SEPARATOR
             for blocked_name in streams["blockedNames"]:
                 if (blocked_name is None and workspace.startswith(prefix)) or (
-                    blocked_name is not None and prefix + blocked_name == workspace
+                    blocked_name is not None and workspace in (prefix + blocked_name, prefix + blocked_name + STREAM_WORKSPACE_SEPARATOR + 'Editor')
                 ):
                     raise RegistryError(f"Workspace may belong to a quarantined stream: {workspace!r}")
             for stream in streams["streams"]:
-                if not stream.get("archivedAt") and stream_workspace_name(candidate["name"], stream["name"]) == workspace:
+                if not stream.get("archivedAt") and workspace in stream_workspace_names(candidate["name"], stream["name"]):
                     matches.append((candidate, stream))
         if len(matches) > 1:
             raise RegistryError(f"Ambiguous project or stream workspace name: {workspace!r}")
@@ -179,6 +180,12 @@ def main():
             ensure_private_directory(directory)
 
         workspace = stream_workspace_name(project["name"], stream["name"]) if stream else project["name"]
+        if stream:
+            # Explicit authoring launches come through the verified placement
+            # helper. Preserve companion location without changing stream identity.
+            target = environment.get('PROJECT_OBJECT_LAUNCH_WORKSPACE_NAME')
+            if target in stream_workspace_names(project['name'], stream['name']):
+                workspace = target
         if not requested_project_id and launch_workspace:
             workspace = launch_workspace
         environment.update({

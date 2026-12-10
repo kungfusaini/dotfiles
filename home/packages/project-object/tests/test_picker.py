@@ -712,7 +712,8 @@ class PickerTests(unittest.TestCase):
         with mock.patch.object(self.picker, "run", side_effect=run), \
              mock.patch.object(self.picker, "active_workspace_name", return_value="Elsewhere"), \
              mock.patch.object(self.picker, "live_workspace_exists", return_value=True), \
-             mock.patch.object(self.picker, "workspace_clients", side_effect=[[browser_client], [client], [], []]), \
+             mock.patch.object(self.picker, "workspace_clients", return_value=[browser_client]), \
+             mock.patch.object(self.picker, 'scope_workspace_clients', side_effect=[[client], [], []]), \
              mock.patch.object(self.picker, "write_json_atomic") as write:
             self.picker.close_stream(self.project, stream, session)
         self.assertEqual(session["openWorkspaces"], [])
@@ -740,7 +741,7 @@ class PickerTests(unittest.TestCase):
              mock.patch.object(self.picker.os, "close") as close_fd, \
              mock.patch.object(self.picker, "workspace_clients") as clients:
             with self.assertRaisesRegex(RuntimeError, "Pi is still working"):
-                self.picker.close_workspace(self.project, session, stream)
+                self.picker.close_workspace(self.project, session, stream, authoring_locked=True)
         pidfd_open.assert_called_once_with(4242)
         self.assertEqual(send_signal.call_args_list, [
             mock.call(99, self.picker.signal.SIGSTOP),
@@ -775,7 +776,7 @@ class PickerTests(unittest.TestCase):
         stream_registry = {"version": 1, "streams": [stream]}
         calls = []
 
-        def close(_project, _stream, _session):
+        def close(_project, _stream, _session, **_kwargs):
             calls.append("close")
             self.assertIsNone(stream["archivedAt"])
 
@@ -829,7 +830,7 @@ class PickerTests(unittest.TestCase):
         registry = {"version": 1, "projects": [project]}
         calls = []
         with mock.patch.object(self.picker, "load_stream_registry", return_value={"version": 1, "streams": [stream_one, stream_two]}), \
-             mock.patch.object(self.picker, "close_stream", side_effect=lambda _project, stream, _session: calls.append(("stream", stream["id"]))), \
+             mock.patch.object(self.picker, "close_stream", side_effect=lambda _project, stream, _session, **_kwargs: calls.append(("stream", stream["id"]))), \
              mock.patch.object(self.picker, "close_project", side_effect=lambda _project, _session: calls.append(("project", project["id"]))), \
              mock.patch.object(self.picker, "write_json_atomic") as write:
             self.picker.archive_project(project, registry, self.session)

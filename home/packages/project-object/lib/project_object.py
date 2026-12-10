@@ -232,6 +232,33 @@ def stream_workspace_name(project_name: str, stream_name: str) -> str:
     return f"{validate_project_name(project_name)}{STREAM_WORKSPACE_SEPARATOR}{validate_project_name(stream_name)}"
 
 
+def stream_editor_workspace_name(project_name: str, stream_name: str) -> str:
+    return f"{stream_workspace_name(project_name, stream_name)}{STREAM_WORKSPACE_SEPARATOR}Editor"
+
+
+def stream_workspace_names(project_name: str, stream_name: str) -> tuple[str, str]:
+    return (stream_workspace_name(project_name, stream_name), stream_editor_workspace_name(project_name, stream_name))
+
+
+def validate_stream_editor_workspace(data_root: Path, registry: dict, project: dict, stream: dict) -> str:
+    owned = set(stream_workspace_names(project['name'], stream['name']))
+    target = stream_editor_workspace_name(project['name'], stream['name'])
+    for candidate in registry['projects']:
+        if candidate.get('archivedAt'):
+            continue
+        if owned.intersection((candidate['name'], project_browser_workspace_name(candidate['name']))):
+            raise RegistryError('Editor workspace conflicts with a registered project/browser')
+        view = read_stream_registry_view(data_root, candidate)
+        if view.get('errors') and any(name.startswith(candidate['name'] + STREAM_WORKSPACE_SEPARATOR) for name in owned):
+            raise RegistryError('Editor workspace may conflict with an unreadable stream')
+        for other in view['streams']:
+            if other.get('archivedAt'):
+                continue
+            if owned.intersection(stream_workspace_names(candidate['name'], other['name'])) and (candidate['id'], other['id']) != (project['id'], stream['id']):
+                raise RegistryError('Editor workspace conflicts with another stream')
+    return target
+
+
 def project_browser_workspace_name(project_name: str) -> str:
     return f"{validate_project_name(project_name)}{STREAM_WORKSPACE_SEPARATOR}{BROWSER_ROLE_NAME}"
 

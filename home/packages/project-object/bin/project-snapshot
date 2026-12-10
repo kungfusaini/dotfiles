@@ -20,6 +20,8 @@ from project_object import (  # noqa: E402
     find_stream,
     stream_home,
     stream_workspace_name,
+    stream_workspace_names,
+    validate_stream_editor_workspace,
     write_json_atomic,
 )
 
@@ -264,6 +266,9 @@ def resolve_active_project(project_id):
 
 
 def capture_project(project, stream=None):
+    if stream:
+        registry, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
+        validate_stream_editor_workspace(DATA_ROOT, registry, project, stream)
     workspaces = hypr_json("workspaces")
     clients = hypr_json("clients")
     active_workspace = hypr_json("activeworkspace")
@@ -276,7 +281,11 @@ def capture_project(project, stream=None):
         raise SnapshotError("Hyprland active state must be an object")
 
     workspace_name = stream_workspace_name(project["name"], stream["name"]) if stream else project["name"]
-    matches = [workspace for workspace in workspaces if isinstance(workspace, dict) and workspace.get("name") == workspace_name]
+    owned_names = stream_workspace_names(project['name'], stream['name']) if stream else (workspace_name,)
+    owned_workspaces = [workspace for workspace in workspaces if isinstance(workspace, dict) and workspace.get('name') in owned_names]
+    matches = [workspace for workspace in owned_workspaces if workspace.get('name') == workspace_name]
+    if stream and not matches:
+        matches = owned_workspaces
     if len(matches) != 1:
         raise SnapshotError(f"Expected one live workspace named {workspace_name!r}, found {len(matches)}")
 
@@ -292,7 +301,7 @@ def capture_project(project, stream=None):
         for client in clients
         if isinstance(client, dict)
         and isinstance(client.get("workspace"), dict)
-        and client["workspace"].get("name") == workspace_name
+        and client["workspace"].get("name") in owned_names
         and {str(client.get("class", "")), str(client.get("initialClass", ""))}.isdisjoint({"project-picker", "dev.project_object.Picker"})
     ]
     workspace_activity = [record for record in activity if record["kittyPid"] in workspace_client_pids]
@@ -309,7 +318,7 @@ def capture_project(project, stream=None):
             raise SnapshotError("Hyprland client record must be an object")
         workspace = client.get("workspace")
         classes = {str(client.get("class", "")), str(client.get("initialClass", ""))}
-        if isinstance(workspace, dict) and workspace.get("name") == workspace_name and classes.isdisjoint({"project-picker", "dev.project_object.Picker"}):
+        if isinstance(workspace, dict) and workspace.get("name") in owned_names and classes.isdisjoint({"project-picker", "dev.project_object.Picker"}):
             window = normalize_window(client, len(project_clients))
             attached = (
                 [record for record in workspace_activity if record["kittyPid"] == window["pid"]]
@@ -350,6 +359,7 @@ def capture_project(project, stream=None):
         "projectName": project["name"],
         **({"scope": "stream", "streamId": stream["id"], "streamName": stream["name"]} if stream else {"scope": "project"}),
         "workspace": normalize_workspace(matches[0]),
+        **({'workspaces': [normalize_workspace(item) for item in owned_workspaces]} if stream else {}),
         "activeWorkspace": workspace_reference(active_workspace, "activeworkspace"),
         "activeWindowAddress": text(active_window.get("address"), "activewindow.address", optional=True),
         "piProcesses": workspace_pi_processes,

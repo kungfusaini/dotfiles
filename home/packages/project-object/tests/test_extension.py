@@ -675,7 +675,7 @@ console.log(JSON.stringify(result));
         self.assertEqual((stream_home / "NOTES.md").read_text(), "# Notes\n")
         self.assertEqual(response["details"]["streamId"], streams[0]["id"])
         self.assertIn("available in the project picker", response["content"][0]["text"])
-        self.assertEqual(calls.read_text().splitlines(), ['["workspaces", "-j"]'])
+        self.assertEqual(calls.read_text().splitlines(), ['["workspaces", "-j"]'] * 2)  # Main + reserved Editor role, reads only.
         self.assertFalse((self.root / "runtime" / "session.json").exists())
 
     def delayed_backlog_environment(self, delay, spawn_descendant=False, fail_seed=False):

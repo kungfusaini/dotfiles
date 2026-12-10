@@ -1,9 +1,10 @@
 # Stream entry authoring
 
 Entries are durable content folders; streams are work contexts. The project picker
-is the entry point for both. **Super+E** opens/reuses the current stream's editor,
-stream-linked Pi agent and private live preview. In the project picker select a
-stream and press **e** for entry authoring. Super+B remains unchanged.
+is the entry point for both. **Super+E toggles the current stream ↔ its own Editor
+companion workspace**, containing editor, stream-linked Pi and private live preview.
+In the project picker select a stream and press **e** for entry authoring.
+**Editor is stream-specific; Browser remains project-wide.** Super+B is unchanged.
 
 ```text
 Project → Stream → agent sessions, guidance, tasks and history
@@ -18,7 +19,9 @@ Project → Stream → agent sessions, guidance, tasks and history
 
 ## Explicit association
 
-A linked stream opens directly with Super+E. For an unlinked stream the **existing
+A linked stream opens its `Project · Stream · Editor` workspace with Super+E;
+press again there to return to `Project · Stream`. Reopening reuses its panes.
+For an unlinked stream the **existing
 project picker** offers an explicit choice: create a new private draft or link an
 existing entry. Merely opening/searching/cancelling this chooser does not write the
 catalog or create an entry. Search, arrows/Ctrl+j/k, Enter and Escape work in the
@@ -62,10 +65,13 @@ editor-agent path. Their working directory is the entry folder, while their
 project/stream identity and Pi session storage remain the normal stream's.
 Consequently normal stream guidance/history, working/ready indicators, Waybar
 counts and Super+N attention navigation apply. A new entry is not a new chat scope.
-Existing verified stream agents are reused without changing their working
-directory, session or instructions. An agent working on legacy application code
-may therefore still be in its stream checkout; reopening authoring does not
-silently reset that session.
+Only verified agents **already in that Editor companion** are reused. Ordinary
+main-workspace agents are left untouched, even if earlier authoring reused one.
+When adopting the former same-workspace layout, move only recorded, identity-verified
+authoring editor/preview windows and explicitly authoring-owned agents; do not move
+ordinary stream agents or unknown, grouped, fullscreen or manually relocated panes.
+The Editor's own agent can therefore coexist with a main-workspace agent under the
+same stream identity.
 
 Reuse checks live process start times and project/stream/Kitty activity records.
 Prefer the active or previously selected verified stream terminal, then its most
@@ -73,6 +79,12 @@ recent valid agent. An authoring-class window without a verified activity record
 causes a retry diagnostic rather than adoption or a duplicate Pi. Ambiguous shared
 Kitty-server ownership is not guessed. Super+N retains existing ready/waiting
 semantics; working agents show status but do not become ready targets prematurely.
+Both main and Editor count as locations of one stream, including when only the
+Editor remains live. Super+N chooses the most recently completed idle agent's
+**actual** workspace using live unique Kitty PID/start-time proof. It can reach
+Editor from the same stream's main workspace; an unproved/moved agent is not
+silently represented as being on main. Completion ordering uses completedRun,
+not heartbeat updates. Counts retain the existing no-workers-in-scope green rule.
 
 ## Placement and runtime ownership
 
@@ -86,15 +98,32 @@ arcane-authoring --project PROJECT_UUID --stream STREAM_UUID --no-focus
 
 The project picker can deliberately enter a selected stream and hand off with
 `--from-picker`; the launcher verifies its parent against this generation's
-picker daemon and checks the target is the current workspace before reading or
-binding content. It then detaches that authoring operation from the GUI's process
-ancestry, so reopening the picker elsewhere during preview startup cannot retarget
-later window launches. It does not move an existing authoring window from
-another workspace. Other windows are not resized, hidden or closed. The three
+picker daemon and checks the origin is the selected stream's main/Editor workspace
+before reading or binding content. Explicit terminal handoffs prove the same
+paired scope through real invoking ancestry. After proof the operation detaches
+from that ancestry, so its frozen Editor target cannot be overridden by a main
+terminal or a subsequently reopened picker. No-focus agent handoffs launch there
+silently; user shortcuts switch there explicitly. Registered workspace-role
+collisions or an unowned pre-existing Editor workspace fail closed. Apart from
+the verified migration described above, moved authoring windows cause a diagnostic,
+not relocation. Other windows are not resized, hidden or closed. The three
 owned panes get exact floating geometry; grouped/fullscreen/moved panes fail
 explicitly. Reopen reapplies the layout and recreates only missing panes. A normal
-shortcut focuses Neovim only while the original workspace remains active; agent
-handoffs use `--no-focus`.
+shortcut focuses Neovim only while Editor remains active; agent handoffs use
+`--no-focus`. Super+E can return to main while preview startup is pending and
+reenter the same starting Editor without spawning another operation.
+
+Stream snapshots include both locations and preserve each window's workspace and
+Pi session identity. Working-agent and quiescence checks cover both. Stream close
+and archive confirmation include both locations; authoring startup and closure
+share a lock so closing cannot leave a delayed startup opening orphan windows.
+A monotonic close marker in that same lock inode invalidates older pre-lock
+requests across an ordinary close, even though the stream remains registered.
+Main restoration does not pull Editor sessions onto main; Super+E resumes the
+single retained authoring-owned Editor session when it is not already live.
+Multiple retained Editor sessions require explicit selection rather than a guess.
+Entry files, session history, managed Git branches/worktrees and project-wide
+browser semantics remain unchanged.
 
 The immutable launcher uses a valid stream Codex development checkout, otherwise
 the canonical Codex checkout. This intentional development-only checkout

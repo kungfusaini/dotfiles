@@ -1,5 +1,6 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -262,6 +263,7 @@ class DesktopTests(unittest.TestCase):
     def test_explicit_wrong_workspace_is_refused_before_page_creation(self):
         args = argparse.Namespace(stream=STREAM, no_focus=True, bind_page=None)
         with patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM, 'name': 'Demo'}, 'Arcane Codex · Demo')), \
+             patch.object(app, 'validate_editor_role', return_value='Arcane Codex · Demo · Editor'), \
              patch.object(app, 'verify_invoking_workspace', side_effect=ValueError('wrong workspace')), \
              patch.object(app, 'ensure_entry') as create:
             with self.assertRaisesRegex(ValueError, 'wrong workspace'):
@@ -318,6 +320,7 @@ class DesktopTests(unittest.TestCase):
     def test_unlinked_hotkey_requests_project_picker_without_content_writes_or_windows(self):
         args = argparse.Namespace(stream=None, bind_page=None)
         with patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM, 'name': 'Demo'}, 'Arcane Codex · Demo')), \
+             patch.object(app, 'validate_editor_role', return_value='Arcane Codex · Demo · Editor'), \
              patch.object(app, 'query', return_value={'name': 'Arcane Codex · Demo'}), \
              patch.object(app, 'entry_choices', return_value={'linked': None}), \
              patch.object(app, 'run') as run, patch.object(app, 'private_directory') as mkdir, \
@@ -330,6 +333,7 @@ class DesktopTests(unittest.TestCase):
     def test_picker_handoff_refuses_an_unrelated_workspace_before_reading_or_binding(self):
         args = argparse.Namespace(stream=STREAM, from_picker=True, bind_page=STREAM)
         with patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM, 'name': 'Demo'}, 'Arcane Codex · Demo')), \
+             patch.object(app, 'validate_editor_role', return_value='Arcane Codex · Demo · Editor'), \
              patch.object(app, 'verify_picker_handoff', side_effect=ValueError('not the current stream')), \
              patch.object(app, 'entry_choices') as choices:
             with self.assertRaisesRegex(ValueError, 'current stream'):
@@ -383,6 +387,7 @@ print('detached target preserved', flush=True)
              patch.object(app, 'read_stream_registry_view', return_value={'errors': [], 'streams': [stream]}):
             self.assertEqual(app.resolve_scope(workspace='Other · Demo'), (other, stream, 'Other · Demo'))
             self.assertEqual(app.PROJECT, other['id'])
+            self.assertEqual(app.resolve_scope(workspace='Other · Demo · Editor'), (other, stream, 'Other · Demo'))
             spec = app.server_spec(stream, Path('/host'), 44101)
             self.assertEqual(spec['projectId'], other['id'])
         with patch.object(app, 'read_registry', return_value=({'projects': [other, other | {'id': str(uuid.uuid4())}]}, False)), \
@@ -409,80 +414,236 @@ print('detached target preserved', flush=True)
                     entries.atomic_write(file, record | changes)
                     self.assertEqual(app.find_pi(STREAM, 'Arcane Codex · Demo', clients), expected)
 
+    def test_completed_close_invalidates_prelock_editor_request(self):
+        source = Path(os.environ.get('PROJECT_WORKSPACE_EXEC_SOURCE',
+            str(Path(__file__).resolve().parents[1] / 'project-object/bin/project-workspace-exec')))
+        backend_source = source.with_name('.project-picker-tui-wrapped' if source.name.startswith('.') else 'project-picker-tui')
+        api = app.runpy.run_path(str(backend_source))
+        globals = api['close_workspace'].__globals__
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runtime = root / 'arcane-authoring'
+            project, stream = {'id': PROJECT, 'name': 'Arcane Codex'}, {'id': STREAM, 'name': 'Demo'}
+            main, editor = 'Arcane Codex · Demo', 'Arcane Codex · Demo · Editor'
+            original_lock = entries.locked
+            @contextmanager
+            def close_then_acquire(path, **kwargs):
+                # Complete a real lifecycle lock/close wrapper after request
+                # resolution but before authoring obtains its lock.
+                api['close_workspace'](project, {'openWorkspaces': []}, stream)
+                with original_lock(path, **kwargs):
+                    yield
+            closed = unittest.mock.Mock()
+            with patch.dict(globals, {'RUNTIME_ROOT': root / 'project-object', 'DATA_ROOT': root / 'data',
+                                     'REGISTRY_PATH': root / 'data/projects.json', '_close_workspace': closed}), \
+                 patch.multiple(app, RUNTIME=runtime, STATE=root / 'state'), \
+                 patch.object(app, 'resolve_scope', return_value=(project, stream, main)), \
+                 patch.object(app, 'validate_editor_role', return_value=editor), \
+                 patch.object(app, 'query', return_value={'name': main}), \
+                 patch.object(app, 'entry_choices', return_value={'linked': STREAM}), \
+                 patch.object(app, 'locked', side_effect=close_then_acquire), \
+                 patch.object(app, 'ensure_entry') as bind, patch.object(app, 'desktop') as move:
+                with self.assertRaisesRegex(ValueError, 'Stream closed after'):
+                    app.open_view(argparse.Namespace(stream=None, no_focus=True, bind_page=None))
+                closed.assert_called_once()
+                bind.assert_not_called()
+                move.assert_not_called()
+
+    def test_stream_archived_before_lock_is_revalidated_without_opening_or_binding(self):
+        main, editor = 'Arcane Codex · Demo', 'Arcane Codex · Demo · Editor'
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory) / 'runtime'
+            calls = []
+            def resolve(**kwargs):
+                calls.append(kwargs)
+                if len(calls) == 1:
+                    return ({'id': PROJECT}, {'id': STREAM}, main)
+                with self.assertRaises(BlockingIOError), entries.locked(runtime / (STREAM + '.lock'), nonblocking=True):
+                    pass
+                raise ValueError('Stream was archived')
+            with patch.multiple(app, RUNTIME=runtime, STATE=Path(directory) / 'state'), \
+                 patch.object(app, 'resolve_scope', side_effect=resolve), \
+                 patch.object(app, 'validate_editor_role', return_value=editor), \
+                 patch.object(app, 'query', return_value={'name': main}), \
+                 patch.object(app, 'entry_choices', return_value={'linked': STREAM}), \
+                 patch.object(app, 'ensure_entry') as bind, patch.object(app, 'desktop') as move:
+                with self.assertRaisesRegex(ValueError, 'archived'):
+                    app.open_view(argparse.Namespace(stream=None, no_focus=True, bind_page=None))
+                bind.assert_not_called()
+                move.assert_not_called()
+                self.assertEqual(len(calls), 2)
+
+    def test_shortcut_can_return_to_editor_while_startup_lock_is_busy(self):
+        main, editor = 'Arcane Codex · Demo', 'Arcane Codex · Demo · Editor'
+        with tempfile.TemporaryDirectory() as directory, patch.object(app, 'RUNTIME', Path(directory)), \
+             patch.dict(os.environ, {'PI_CODING_AGENT': ''}), patch.object(sys, 'argv', ['arcane-authoring']), \
+             patch.object(app, 'open_view', side_effect=BlockingIOError), \
+             patch.object(app, 'query', return_value={'name': main}), \
+             patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM}, main)), \
+             patch.object(app, 'validate_editor_role', return_value=editor), \
+             patch.object(app, 'desktop') as dispatch:
+            entries.atomic_write(Path(directory) / (STREAM + '.windows.json'), {'editorWorkspace': editor})
+            app.main()
+            dispatch.assert_called_once_with('workspace', 'name:' + editor)
+
+    def test_unowned_existing_editor_refused_before_binding_or_rearrangement(self):
+        main, editor = 'Arcane Codex · Demo', 'Arcane Codex · Demo · Editor'
+        client = self.client()
+        client['workspace'] = {'name': editor}
+        with tempfile.TemporaryDirectory() as directory, patch.multiple(app, RUNTIME=Path(directory) / 'runtime', STATE=Path(directory) / 'state'), \
+             patch.object(app, 'resolve_scope', return_value=({}, {'id': STREAM}, main)), \
+             patch.object(app, 'validate_editor_role', return_value=editor), \
+             patch.object(app, 'query', side_effect=lambda name: [client] if name == 'clients' else {'name': main}), \
+             patch.object(app, 'entry_choices', return_value={'linked': STREAM}), \
+             patch.object(app, 'ensure_entry') as bind, patch.object(app, 'desktop') as move:
+            with self.assertRaisesRegex(ValueError, 'unowned windows'):
+                app.open_view(argparse.Namespace(stream=None, no_focus=True, bind_page=None))
+            bind.assert_not_called()
+            move.assert_not_called()
+
+    def test_migration_moves_only_verified_authoring_panes_and_not_main_agent(self):
+        main, editor = 'Arcane Codex · Demo', 'Arcane Codex · Demo · Editor'
+        stream = {'id': STREAM, 'name': 'Demo'}
+        pi = self.client(role='kitty')
+        nvim = self.client('0x124', 'arcane-nvim-' + STREAM)
+        preview = self.client('0x125', 'browser')
+        preview['token'] = 'owned'
+        clients = [pi, nvim, preview]
+        def desktop(operation, argument):
+            self.assertEqual(operation, 'movetoworkspacesilent')
+            address = argument.split('address:')[1]
+            next(c for c in clients if c['address'] == address)['workspace'] = {'name': editor}
+        with patch.object(app, 'process_start', return_value='111'), \
+             patch.object(app, 'query', return_value=clients), \
+             patch.object(app, 'app_launch_matches', side_effect=lambda c, token: c.get('token') == token), \
+             patch.object(app, 'desktop', side_effect=desktop) as move:
+            state = {'pi': app.record_window(pi), 'nvim': app.record_window(nvim),
+                     'preview': app.record_window(preview), 'previewLaunch': 'owned'}
+            nvim['grouped'] = ['0x124']
+            with self.assertRaisesRegex(ValueError, 'safely relocate'):
+                app.migrate_owned_panes(state, stream, main, editor)
+            move.assert_not_called()
+            nvim['grouped'] = []
+            app.migrate_owned_panes(state, stream, main, editor)
+            self.assertEqual(move.call_count, 2)
+            self.assertEqual(pi['workspace']['name'], main)
+            self.assertEqual(nvim['workspace']['name'], editor)
+            self.assertEqual(preview['workspace']['name'], editor)
+            self.assertNotIn('pi', state)
+
+    def test_editor_restoration_uses_only_owned_retained_sessions_and_avoids_live_duplicates(self):
+        editor = 'Arcane Codex · Demo · Editor'
+        window = {'class': 'arcane-pi-' + STREAM, 'workspace': {'name': editor}, 'piSessions': [{'sessionId': 'retained'}]}
+        snapshot = {'windows': [window]}
+        live = set()
+        api = {'read_workspace_snapshot': lambda *_: snapshot, 'live_pi_session_ids': lambda *_: live,
+               'session_id_exists': lambda *args: args[-1] in ('retained', 'second')}
+        with patch.object(app.shutil, 'which', return_value='/package/bin/project-picker-tui'), \
+             patch.object(app.runpy, 'run_path', return_value=api):
+            self.assertEqual(app.restored_editor_pi({}, {'id': STREAM}, editor), ['--session', 'retained'])
+            live.add('retained')
+            self.assertEqual(app.restored_editor_pi({}, {'id': STREAM}, editor), [])
+            live.clear()
+            window['piSessions'].append({'sessionId': 'second'})
+            with self.assertRaisesRegex(ValueError, 'Multiple retained'):
+                app.restored_editor_pi({}, {'id': STREAM}, editor)
+            window['class'] = 'kitty'
+            self.assertEqual(app.restored_editor_pi({}, {'id': STREAM}, editor), [])
+
     def test_stable_distinct_ports_survive_reopen(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(app, 'STATE', Path(directory)):
             first = app.allocate_port(STREAM)
             self.assertEqual(app.allocate_port(STREAM), first)
             self.assertNotEqual(app.allocate_port(str(uuid.uuid4())), first)
 
-    def test_existing_pi_and_open_windows_are_reused(self):
+    def test_companion_toggle_reuses_panes_and_leaves_main_agent_untouched(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            workspace = 'Arcane Codex · Demo'
+            main, editor = 'Arcane Codex · Demo', 'Arcane Codex · Demo · Editor'
+            project = {'id': PROJECT, 'name': 'Arcane Codex'}
             stream = {'id': STREAM, 'name': 'Demo'}
-            pi = self.client(role='kitty')
-            clients = [pi]
+            main_pi = self.client(role='kitty')
+            clients, active, ready = [main_pi], [main], [True]
+            counter = [123]
             def launch(args, class_name, target, **kwargs):
-                c = self.client('0x' + str(len(clients) + 123), class_name)
+                counter[0] += 1
+                c = self.client('0x' + str(counter[0]), class_name)
+                c['workspace'] = {'name': target}
                 clients.append(c)
                 return c
             def query(name):
-                return {'clients': clients, 'activeworkspace': {'name': workspace},
-                        'activewindow': {'address': pi['address']}}[name]
+                return {'clients': clients, 'activeworkspace': {'name': active[0]},
+                        'activewindow': {'address': main_pi['address']}}[name]
+            def desktop(operation, argument):
+                if operation == 'workspace':
+                    active[0] = argument.removeprefix('name:')
             def run(args, **kwargs):
                 if args[:2] == ['project-browser', 'open']:
                     c = self.client('0x999', 'browser')
+                    c['workspace'] = {'name': kwargs['env']['PROJECT_OBJECT_LAUNCH_WORKSPACE_NAME']}
                     c['token'] = kwargs['env']['PROJECT_OBJECT_LAUNCH_ID']
                     clients.append(c)
                 return ''
-            args = argparse.Namespace(stream=STREAM, no_focus=True, bind_page=None)
+            def find(stream_id, workspace, candidates, preferred=None):
+                return next((c for c in candidates if ready[0] and c['class'] == 'arcane-pi-' + STREAM
+                             and c['workspace']['name'] == workspace), None)
+            args = argparse.Namespace(stream=None, no_focus=False, bind_page=None)
             with patch.multiple(app, RUNTIME=root / 'runtime', STATE=root / 'state'), \
-                 patch.object(app, 'resolve_scope', return_value=({}, stream, workspace)), \
+                 patch.dict(os.environ, {'PI_CODING_AGENT': ''}), \
+                 patch.object(app, 'resolve_scope', return_value=(project, stream, main)), \
+                 patch.object(app, 'validate_editor_role', return_value=editor), \
                  patch.object(app, 'select_code', return_value=root), \
-                 patch.object(app, 'verify_invoking_workspace'), \
+                 patch.object(app, 'restored_editor_pi', return_value=[]), \
                  patch.object(app, 'entry_choices', return_value={'linked': STREAM}), \
                  patch.object(app, 'ensure_entry', return_value={'id': STREAM, 'file': str(root / 'index.mdx')}), \
-                 patch.object(app, 'ensure_server', return_value=44100) as server, \
-                 patch.object(app, 'find_pi', return_value=pi) as find, \
+                 patch.object(app, 'ensure_server', return_value=44100), \
+                 patch.object(app, 'find_pi', side_effect=find), \
                  patch.object(app, 'query', side_effect=query), \
+                 patch.object(app, 'desktop', side_effect=desktop), \
                  patch.object(app, 'process_start', return_value='111'), \
                  patch.object(app, 'launch_terminal', side_effect=launch) as terminal, \
                  patch.object(app, 'run', side_effect=run) as commands, \
                  patch.object(app, 'app_launch_matches', side_effect=lambda c, token: c.get('token') == token), \
                  patch.object(app, 'arrange', return_value={}) as arrange:
                 app.open_view(args)
-                app.open_view(args)
-                self.assertEqual(terminal.call_count, 1)  # Neovim only, no new Pi.
-                self.assertEqual(len(clients), 3)
-                self.assertEqual(sum(call.args[0][:2] == ['project-browser', 'open'] for call in commands.call_args_list), 1)
-                self.assertEqual(arrange.call_args.args[0]['pi']['address'], pi['address'])
-                self.assertEqual(set(arrange.call_args.args[0]), {'nvim', 'pi', 'preview'})
-                # Closing just Neovim reopens only that pane, not Pi or browser.
-                clients[:] = [c for c in clients if not c['class'].startswith('arcane-nvim-')]
-                args.stream = None  # Compositor hotkey reuses its captured workspace.
-                app.open_view(args)
+                self.assertEqual(active[0], editor)
                 self.assertEqual(terminal.call_count, 2)
-                self.assertTrue(terminal.call_args.kwargs['from_hotkey'])
-                self.assertEqual(len(clients), 3)
-                # No existing agent: use the normal identity-preserving terminal,
-                # with the entry folder as cwd, not a bare kitty/standalone Pi.
-                clients.clear()
-                find.return_value = None
-                app.open_view(args)
-                agent = next(call for call in terminal.call_args_list if call.args[0][0] == 'project-terminal')
+                self.assertEqual(len(clients), 4)
+                self.assertEqual(main_pi['workspace']['name'], main)
+                self.assertNotIn(main_pi, arrange.call_args.args[0].values())
+                agent = terminal.call_args_list[0]
                 self.assertEqual(agent.args[0], ['project-terminal', '--project-id', PROJECT, '--stream-id', STREAM,
                     '--class', 'arcane-pi-' + STREAM, '--directory', str(root), '--', 'pi'])
-                self.assertEqual(agent.args[2], workspace)
+                self.assertEqual(agent.args[2], editor)
                 self.assertTrue(agent.kwargs['from_hotkey'])
-                before = terminal.call_count
-                # A newly started class without a verified activity record must
-                # not be adopted as an agent, or duplicated on a quick reopen.
+                app.open_view(args)  # Editor → main, no layout or duplicate launch.
+                self.assertEqual(active[0], main)
+                self.assertEqual(arrange.call_count, 1)
+                app.open_view(args)  # Main → same Editor panes.
+                self.assertEqual(active[0], editor)
+                self.assertEqual(terminal.call_count, 2)
+                self.assertEqual(sum(call.args[0][:2] == ['project-browser', 'open'] for call in commands.call_args_list), 1)
+                app.open_view(args)
+                clients[:] = [c for c in clients if not c['class'].startswith('arcane-nvim-')]
+                app.open_view(args)
+                self.assertEqual(terminal.call_count, 3)  # Only the missing editor.
+                self.assertEqual(len(clients), 4)
+                app.open_view(args)
+                ready[0] = False
                 with self.assertRaisesRegex(ValueError, 'activity record'):
                     app.open_view(args)
-                self.assertEqual(terminal.call_count, before)
-                find.return_value = arrange.call_args.args[0]['pi']
-                app.open_view(args)
-                self.assertEqual(terminal.call_count, before)
+                self.assertEqual(terminal.call_count, 3)
+                # Explicit agent handoff proves source identity, then detaches
+                # routing to the paired Editor without stealing workspace focus.
+                ready[0], active[0] = True, main
+                args.stream, args.no_focus = STREAM, True
+                with patch.object(app, 'verify_invoking_workspace', return_value=main) as proof, \
+                     patch.object(app, 'detach_picker_handoff') as detach:
+                    app.open_view(args)
+                    proof.assert_called_once_with((main, editor))
+                    detach.assert_called_once_with()
+                self.assertEqual(active[0], main)
+                self.assertEqual(terminal.call_count, 3)
 
 
 if __name__ == '__main__':

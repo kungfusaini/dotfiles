@@ -96,6 +96,26 @@ Path(os.environ['CAPTURE']).write_text(json.dumps({'argv': sys.argv[1:], 'env': 
         self.assertEqual(authoring['argv'][position + 1], str(entry))
         self.assertEqual(authoring['argv'][-2:], ['--', 'pi'])
 
+    def test_editor_workspace_auto_attachment_and_explicit_launch_keep_stream_identity(self):
+        stream_id = str(uuid.uuid4())
+        home = self.data / 'projects' / self.project_id
+        home.mkdir(parents=True)
+        (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': [{'id': stream_id, 'name': 'Music'}]}))
+        editor = 'Project With Spaces · Music · Editor'
+        hyprctl = self.root / 'hyprctl'
+        hyprctl.write_text('#!/usr/bin/env python3\nimport json\nprint(json.dumps(' + repr({'name': editor}) + '))\n')
+        hyprctl.chmod(0o755)
+        env = {**self.environment(), 'PROJECT_PICKER_HYPRCTL': str(hyprctl), 'PROJECT_OBJECT_LAUNCH_WORKSPACE_NAME': editor}
+        for args in ([], ['--project-id', self.project_id, '--stream-id', stream_id]):
+            subprocess.run([str(TERMINAL), *args], env=env, check=True)
+            capture = json.loads(self.capture.read_text())
+            self.assertEqual(capture['env']['PROJECT_OBJECT_STREAM_ID'], stream_id)
+            self.assertEqual(capture['env']['PROJECT_OBJECT_WORKSPACE_NAME'], editor)
+            self.assertIn(f'/streams/{stream_id}/pi-sessions', capture['env']['PI_CODING_AGENT_SESSION_DIR'])
+        env['PROJECT_OBJECT_LAUNCH_WORKSPACE_NAME'] = 'Other project · Music · Editor'
+        subprocess.run([str(TERMINAL), '--project-id', self.project_id, '--stream-id', stream_id], env=env, check=True)
+        self.assertEqual(json.loads(self.capture.read_text())['env']['PROJECT_OBJECT_WORKSPACE_NAME'], 'Project With Spaces · Music')
+
     def test_direct_detached_terminal_warns_and_preserves_checkout(self):
         stream_id = str(uuid.uuid4())
         repository = self.root / "repository"

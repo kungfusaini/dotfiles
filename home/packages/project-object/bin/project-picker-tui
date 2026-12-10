@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import curses
+from contextlib import contextmanager, ExitStack
 import fcntl
 import json
 import os
@@ -32,6 +33,8 @@ from project_object import (  # noqa: E402
     stream_home as canonical_stream_home,
     stream_session_directory,
     stream_workspace_name as canonical_stream_workspace_name,
+    stream_workspace_names as canonical_stream_workspace_names,
+    validate_stream_editor_workspace,
     validate_project_name,
     verify_worktree_checkout,
     write_json_atomic as durable_write_json_atomic,
@@ -107,6 +110,26 @@ def stream_home(project, stream):
 
 def stream_workspace_name(project, stream):
     return canonical_stream_workspace_name(project["name"], stream["name"])
+
+
+def scope_workspace_names(project, stream=None):
+    return canonical_stream_workspace_names(project['name'], stream['name']) if stream else (workspace_name(project),)
+
+
+def agent_workspace(project, stream, record, clients):
+    """Prove an agent's actual allowed workspace, never infer it from a label."""
+    pid = record.get('kittyPid')
+    start = record.get('kittyStartTime')
+    if type(pid) is not int or not isinstance(start, str) or process_start_time(pid) != start:
+        return None
+    matches = [c for c in clients if isinstance(c, dict) and c.get('mapped') and c.get('pid') == pid]
+    if len(matches) != 1:
+        return None
+    name = matches[0].get('workspace', {}).get('name')
+    allowed = scope_workspace_names(project, stream)
+    if not stream:
+        allowed += (project_browser_workspace_name(project),)
+    return name if name in allowed else None
 
 
 def project_browser_workspace_name(project):
@@ -471,6 +494,13 @@ def load_agent_records(registry, *, strict=False):
             if strict:
                 raise
             streams[project_id] = {}
+    owners = {}
+    for project_id, project in projects.items():
+        for name in (workspace_name(project), project_browser_workspace_name(project)):
+            owners.setdefault(name, set()).add((project_id, None))
+        for stream in streams[project_id].values():
+            for name in scope_workspace_names(project, stream):
+                owners.setdefault(name, set()).add((project_id, stream['id']))
     records = []
     for entry in entries:
         try:
@@ -487,6 +517,11 @@ def load_agent_records(registry, *, strict=False):
             if type(pid) is not int or pid <= 0 or entry.name != f"{pid}.json" or project_id not in projects:
                 continue
             if stream_id is not None and stream_id not in streams[project_id]:
+                continue
+            stream = streams[project_id].get(stream_id)
+            if any(len(owners.get(name, ())) != 1 for name in scope_workspace_names(projects[project_id], stream)):
+                if strict:
+                    raise RuntimeError('Ambiguous stream workspace ownership')
                 continue
             if not isinstance(value.get("processStartTime"), str) or value["processStartTime"] != process_start_time(pid):
                 continue
@@ -520,10 +555,10 @@ def working_agents_waybar():
         current = active_workspace_name()
         counts = {}
         for project, stream, record in load_agent_records(registry, strict=True):
-            name = stream_workspace_name(project, stream) if stream else workspace_name(project)
+            names = scope_workspace_names(project, stream)
             scope = stream_scope(project, stream) if stream else project_scope(project)
-            is_current = current == name or (not stream and current == project_browser_workspace_name(project))
-            if is_current or (name in live_names and scope_is_open(session, scope)):
+            is_current = current in names or (not stream and current == project_browser_workspace_name(project))
+            if is_current or (live_names.intersection(names) and scope_is_open(session, scope)):
                 key = (project["id"], stream["id"] if stream else None)
                 states = counts.setdefault(key, {"working": 0, "idle": 0})
                 states[record["state"]] += 1
@@ -570,7 +605,7 @@ def stream_picker_items(project, registry, session, current_workspace):
         if stream.get("archivedAt"):
             continue
         workspace = stream_workspace_name(project, stream)
-        state = "current" if workspace == current_workspace else "open" if scope_is_open(session, stream_scope(project, stream)) else "closed"
+        state = "current" if current_workspace in scope_workspace_names(project, stream) else "open" if scope_is_open(session, stream_scope(project, stream)) else "closed"
         items.append((stream, state))
     return items
 
@@ -598,7 +633,8 @@ def reconcile_session(registry, session):
                     retained.append(scope)
                 continue
             name = stream_workspace_name(project, stream)
-        if name in live_names:
+        names = scope_workspace_names(project, stream) if scope['kind'] == 'stream' else (name,)
+        if live_names.intersection(names):
             retained.append(scope)
     if retained != session["openWorkspaces"]:
         session["openWorkspaces"] = retained
@@ -689,10 +725,11 @@ def registered_workspace_names(project_registry):
         if registered_project.get("archivedAt"):
             continue
         names.add(workspace_name(registered_project))
+        names.add(project_browser_workspace_name(registered_project))
         streams = load_stream_registry(registered_project)
         for registered_stream in streams["streams"]:
             if not registered_stream.get("archivedAt"):
-                names.add(stream_workspace_name(registered_project, registered_stream))
+                names.update(scope_workspace_names(registered_project, registered_stream))
     return names
 
 
@@ -1081,6 +1118,9 @@ def restored_pi_plan(project, stream=None):
         if not isinstance(window, dict):
             unsupported += 1
             continue
+        if stream and window.get('workspace', {}).get('name') == scope_workspace_names(project, stream)[1]:
+            # Companion sessions are retained for authoring to resume in place.
+            continue
         if "kitty" not in {str(window.get("class", "")).lower(), str(window.get("initialClass", "")).lower()}:
             unsupported += 1
             continue
@@ -1188,11 +1228,51 @@ def workspace_clients(name):
     ]
 
 
-def close_workspace(project, session, stream=None):
+def scope_workspace_clients(project, stream=None):
+    return [client for name in scope_workspace_names(project, stream) for client in workspace_clients(name)]
+
+
+@contextmanager
+def authoring_scope_lock(stream):
+    directory = RUNTIME_ROOT.parent / 'arcane-authoring'
+    ensure_directory(directory)
+    descriptor = os.open(directory / (stream['id'] + '.lock'), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise RuntimeError('Unsafe authoring operation lock')
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError('Authoring is still opening; wait before closing the stream') from error
+        # Invalidate requests that began before this close/archive attempt but
+        # had not acquired the lock yet. Keep the lock inode stable.
+        marker = str(time.monotonic_ns()).encode() + b'\n'
+        os.ftruncate(descriptor, 0)
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        os.write(descriptor, marker)
+        os.fsync(descriptor)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def close_workspace(project, session, stream=None, *, authoring_locked=False):
+    if stream:
+        registry, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
+        validate_stream_editor_workspace(DATA_ROOT, registry, project, stream)
+        if not authoring_locked:
+            with authoring_scope_lock(stream):
+                return _close_workspace(project, session, stream)
+    return _close_workspace(project, session, stream)
+
+
+def _close_workspace(project, session, stream=None):
     scope = stream_scope(project, stream) if stream else project_scope(project)
     name = stream_workspace_name(project, stream) if stream else workspace_name(project)
     label = f"stream {stream['name']}" if stream else f"project workspace {project['name']}"
-    live = live_workspace_exists(name)
+    names = scope_workspace_names(project, stream)
+    live = any(live_workspace_exists(item) for item in names)
     if scope not in session["openWorkspaces"] and not live:
         return
     if not live:
@@ -1243,7 +1323,7 @@ def close_workspace(project, session, stream=None):
             detail = snapshot.stderr.strip() or "snapshot revalidation failed"
             raise RuntimeError(f"Could not close {label}: {detail}")
 
-        clients = workspace_clients(name)
+        clients = scope_workspace_clients(project, stream)
         addresses = []
         for client in clients:
             address = str(client.get("address", ""))
@@ -1251,7 +1331,7 @@ def close_workspace(project, session, stream=None):
                 raise RuntimeError(f"Could not safely identify a window in {name}")
             addresses.append(address)
 
-        if active_workspace_name() == name:
+        if active_workspace_name() in names:
             if stream and project_scope(project) in session["openWorkspaces"] and live_workspace_exists(project["name"]):
                 result = run([HYPRCTL, "dispatch", "workspace", f"name:{project['name']}"])
             else:
@@ -1266,10 +1346,10 @@ def close_workspace(project, session, stream=None):
 
         deadline = time.monotonic() + 2.0
         while addresses and time.monotonic() < deadline:
-            if not workspace_clients(name):
+            if not scope_workspace_clients(project, stream):
                 break
             time.sleep(0.05)
-        remaining = workspace_clients(name)
+        remaining = scope_workspace_clients(project, stream)
         if remaining:
             raise RuntimeError(f"{len(remaining)} window(s) did not close; workspace remains marked open")
 
@@ -1311,34 +1391,50 @@ def close_project(project, session):
     close_workspace(project, session)
 
 
-def close_stream(project, stream, session):
+def close_stream(project, stream, session, *, authoring_locked=False):
+    if not authoring_locked:
+        with authoring_scope_lock(stream):
+            return close_stream(project, stream, session, authoring_locked=True)
+    registry, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
+    validate_stream_editor_workspace(DATA_ROOT, registry, project, stream)
     scope = stream_scope(project, stream)
     if not project_has_other_open_scope(project, session, scope):
         close_browser_workspace(project)
-    close_workspace(project, session, stream)
+    close_workspace(project, session, stream, authoring_locked=True)
 
 
-def archive_registered_stream(project, stream, session):
-    """Archive from a fresh registry, serialized with stream registration."""
+@contextmanager
+def project_stream_registry_lock(project):
     home = project_home(project)
     ensure_directory(home)
-    descriptor = os.open(home / ".streams.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    descriptor = os.open(home / '.streams.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX)
-        archive_stream(project, stream, load_stream_registry(project), session)
+        yield
     finally:
         os.close(descriptor)
 
 
+def archive_registered_stream(project, stream, session):
+    """Archive from a fresh registry, serialized with stream registration."""
+    with project_stream_registry_lock(project):
+        archive_stream(project, stream, load_stream_registry(project), session)
+
+
 def archive_stream(project, stream, stream_registry, session):
+    with authoring_scope_lock(stream):
+        return _archive_stream_locked(project, stream, stream_registry, session)
+
+
+def _archive_stream_locked(project, stream, stream_registry, session):
     record = next((item for item in stream_registry["streams"] if item["id"] == stream["id"]), None)
     if record is None:
         raise RuntimeError(f"Stream {stream['id']} is no longer registered")
     if record.get("archivedAt"):
         return
 
-    close_stream(project, record, session)
+    close_stream(project, record, session, authoring_locked=True)
 
     previous_archived_at = record.get("archivedAt")
     previous_updated_at = record.get("updatedAt")
@@ -1354,15 +1450,26 @@ def archive_stream(project, stream, stream_registry, session):
 
 
 def archive_project(project, registry, session):
+    # Prevent new stream registration while taking and retaining all per-stream
+    # operation locks through the parent registry update.
+    with project_stream_registry_lock(project), ExitStack() as locks:
+        stream_registry = load_stream_registry(project)
+        for stream in sorted(stream_registry['streams'], key=lambda item: item['id']):
+            if not stream.get('archivedAt'):
+                locks.enter_context(authoring_scope_lock(stream))
+        return _archive_project_locked(project, registry, session, stream_registry)
+
+
+def _archive_project_locked(project, registry, session, stream_registry):
     record = next((item for item in registry["projects"] if item["id"] == project["id"]), None)
     if record is None:
         raise RuntimeError(f"Project {project['id']} is no longer registered")
     if record.get("archivedAt"):
         return
 
-    stream_registry = load_stream_registry(record)
     for stream in stream_registry["streams"]:
-        close_stream(record, stream, session)
+        if not stream.get('archivedAt'):
+            close_stream(record, stream, session, authoring_locked=True)
     close_project(record, session)
 
     previous_archived_at = record.get("archivedAt")
@@ -1470,10 +1577,10 @@ def _create_stream_locked(project, registry, name, scope=None, initial_tasks=Non
     candidate = {"id": str(uuid.uuid4()), "name": trimmed}
     workspace = stream_workspace_name(project, candidate)
     project_registry, _changed = read_registry(REGISTRY_PATH, DATA_ROOT)
-    if workspace in registered_workspace_names(project_registry):
+    if set(scope_workspace_names(project, candidate)).intersection(registered_workspace_names(project_registry)):
         raise ValueError(f"The workspace name ‘{workspace}’ is already represented by another project or stream")
-    if live_workspace_exists(workspace):
-        raise ValueError(f"A live Hyprland workspace named ‘{workspace}’ already exists")
+    if any(live_workspace_exists(name) for name in scope_workspace_names(project, candidate)):
+        raise ValueError(f"A live Hyprland workspace named ‘{workspace}’ or its Editor already exists")
 
     selected_repository = resolve_stream_repository(project, repository, use_worktree)
     worktree = stream_worktree_metadata(project, candidate["id"], selected_repository)
@@ -1509,7 +1616,8 @@ def _create_stream_locked(project, registry, name, scope=None, initial_tasks=Non
             latest_projects, _ = read_registry(REGISTRY_PATH, DATA_ROOT)
             if not any(p["id"] == project["id"] and not p.get("archivedAt") for p in latest_projects["projects"]):
                 raise RuntimeError("Parent project is no longer active")
-            if workspace in registered_workspace_names(latest_projects) or live_workspace_exists(workspace):
+            if (set(scope_workspace_names(project, stream)).intersection(registered_workspace_names(latest_projects))
+                    or any(live_workspace_exists(name) for name in scope_workspace_names(project, stream))):
                 raise RuntimeError("Stream workspace became occupied during initialization")
             if (project_home(project) / "streams.json").exists():
                 latest = canonical_read_stream_registry(DATA_ROOT, project)

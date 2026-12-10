@@ -112,7 +112,7 @@ print(fixture.read_text())
         environment.pop("PROJECT_OBJECT_STREAM_ID", None)
         return environment
 
-    def write_activity(self, state="idle", session_id="restore-session-123"):
+    def write_activity(self, state="idle", session_id="restore-session-123", stream_id=None):
         directory = self.runtime / "pi-activity"
         directory.mkdir(parents=True, mode=0o700)
         pid = os.getpid()
@@ -127,7 +127,7 @@ print(fixture.read_text())
             "pid": pid,
             "processStartTime": stat_fields[19],
             "projectId": self.project_id,
-            "streamId": None,
+            "streamId": stream_id,
             "state": state,
             "sessionId": session_id,
             "kittyPid": kitty_pid,
@@ -261,6 +261,38 @@ print(fixture.read_text())
         self.assertEqual(snapshot["scope"], "stream")
         self.assertEqual(snapshot["streamId"], stream_id)
         self.assertEqual(snapshot["workspace"]["name"], name)
+
+    def test_stream_snapshot_includes_editor_and_refuses_its_working_agent(self):
+        stream_id = str(uuid.uuid4())
+        (self.project_home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': [{'id': stream_id, 'name': 'Music'}]}))
+        (self.project_home / 'streams' / stream_id).mkdir(parents=True)
+        main, editor = 'Alpha · Music', 'Alpha · Music · Editor'
+        self.write_fixtures(workspaces=[workspace(main), workspace(editor), workspace('Alpha · Browser')],
+                            clients=[client(editor, '0x111'), client(main, '0x222'), client('Alpha · Browser', '0x333')])
+        self.write_activity(stream_id=stream_id)
+        result = self.run_snapshot('--stream-id', stream_id)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = self.project_home / 'streams' / stream_id / 'snapshots/workspace.json'
+        snapshot = json.loads(target.read_text())
+        self.assertEqual([w['name'] for w in snapshot['workspaces']], [main, editor])
+        self.assertEqual([w['address'] for w in snapshot['windows']], ['0x111', '0x222'])
+        self.assertEqual(snapshot['windows'][0]['piSessionId'], 'restore-session-123')
+        before = target.read_bytes()
+        path = self.runtime / 'pi-activity' / f'{os.getpid()}.json'
+        activity = json.loads(path.read_text())
+        activity['state'] = 'working'
+        path.write_text(json.dumps(activity))
+        result = self.run_snapshot('--stream-id', stream_id)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Pi is still working', result.stderr)
+        self.assertEqual(target.read_bytes(), before)
+        activity['state'] = 'idle'
+        path.write_text(json.dumps(activity))
+        clients = json.loads((self.fixtures / 'clients.json').read_text())
+        self.write_fixtures(workspaces=[workspace(editor)], clients=[clients[0]])
+        result = self.run_snapshot('--stream-id', stream_id)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(target.read_text())['workspace']['name'], editor)
 
     def test_missing_live_workspace_does_not_replace_snapshot(self):
         snapshots = self.project_home / "snapshots"

@@ -25,6 +25,7 @@ from project_object import (  # noqa: E402
     read_registry,
     read_stream_registry,
     stream_workspace_name,
+    stream_workspace_names,
     write_json_atomic,
 )
 
@@ -140,9 +141,8 @@ def workspace_matches(registry: dict, workspace: str) -> list[dict]:
         names = {project["name"], project_browser_workspace_name(project["name"])}
         streams = read_stream_registry(DATA_ROOT, project)
         names.update(
-            stream_workspace_name(project["name"], stream["name"])
-            for stream in streams["streams"]
-            if not stream.get("archivedAt")
+            name for stream in streams["streams"] if not stream.get("archivedAt")
+            for name in stream_workspace_names(project["name"], stream["name"])
         )
         if workspace in names:
             matches.append(project)
@@ -176,7 +176,7 @@ def validate_browser_role(registry: dict, project: dict) -> str:
             conflicts.append(candidate["name"])
         streams = read_stream_registry(DATA_ROOT, candidate)
         for stream in streams["streams"]:
-            if not stream.get("archivedAt") and stream_workspace_name(candidate["name"], stream["name"]) == role:
+            if not stream.get("archivedAt") and role in stream_workspace_names(candidate["name"], stream["name"]):
                 conflicts.append(f"{candidate['name']} / {stream['name']}")
     if conflicts:
         raise RuntimeError(f"Browser workspace {role!r} conflicts with an existing project or stream")

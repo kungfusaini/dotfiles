@@ -53,6 +53,21 @@ class BrowserTests(unittest.TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_stream_editors_share_project_browser_and_can_be_return_destinations(self):
+        home = self.data / 'projects' / self.project_id
+        home.mkdir(parents=True)
+        streams = [{'id': str(uuid.uuid4()), 'name': name} for name in ('Music', 'Painting')]
+        (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': streams}))
+        for name in ('Music', 'Painting'):
+            editor = 'Alpha · ' + name + ' · Editor'
+            self.assertEqual(self.browser.workspace_matches(self.registry, editor), [self.project])
+            self.assertEqual(self.browser.validate_browser_role(self.registry, self.project), 'Alpha · Browser')
+            state = {'returns': {self.project_id: editor}}
+            with mock.patch.object(self.browser, 'live_workspace_names', return_value={editor}), \
+                 mock.patch.object(self.browser, 'dispatch') as dispatch:
+                self.assertTrue(self.browser.return_from_project_browser(self.registry, self.project, state))
+                dispatch.assert_called_once_with('workspace', 'name:' + editor)
+
     def test_agent_mode_overrides_interactive_project_route(self):
         with mock.patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Hyprland", "PROJECT_OBJECT_LAUNCH_WORKSPACE_NAME": "Alpha", "PROJECT_OBJECT_LAUNCH_ID": "a" * 32}), \
                 mock.patch("sys.argv", ["project-browser", "open", "--mode", "project", "https://example.com"]), \

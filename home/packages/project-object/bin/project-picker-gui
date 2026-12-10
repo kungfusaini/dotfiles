@@ -390,7 +390,7 @@ class PickerApplication(Adw.Application):
         self.entry_title = Gtk.Label(label='Stream entry', xalign=0)
         self.entry_title.add_css_class('section-title')
         page.append(self.entry_title)
-        copy = Gtk.Label(label='Open editor, stream-linked agent and live preview. Linking preserves the existing entry.',
+        copy = Gtk.Label(label='Open this stream’s Editor workspace: editor, agent and live preview. Linking preserves the existing entry.',
                          xalign=0, wrap=True)
         copy.add_css_class('section-copy')
         page.append(copy)
@@ -748,6 +748,11 @@ class PickerApplication(Adw.Application):
 
     def load_agent_activity(self):
         self.loaded_agent_completions = {}
+        self.loaded_agent_workspaces = {}
+        ranks = {}
+        clients = backend.hypr_json('clients')
+        if not isinstance(clients, list):
+            raise RuntimeError('Agent window locations are unavailable')
         activity = {}
         for project, stream, value in backend.load_agent_records(self.registry):
             key = (project["id"], stream["id"] if stream else None)
@@ -756,6 +761,15 @@ class PickerApplication(Adw.Application):
             if isinstance(completed, str) and 0 < len(completed) <= 160:
                 token = (value["pid"], value.get("processStartTime"), value.get("sessionId"), completed)
                 self.loaded_agent_completions.setdefault(key, set()).add(token)
+            destination = backend.agent_workspace(project, stream, value, clients)
+            if 'kittyPid' not in value and 'kittyStartTime' not in value:
+                # Legacy records had no location proof and remain main-only.
+                destination = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
+            self.loaded_agent_workspaces.setdefault(key, None)
+            rank = (AttentionStack.completion_time((None, None, None, completed)), value['pid'])
+            if destination and value['state'] == 'idle' and rank > ranks.get(key, (-1, -1)):
+                ranks[key] = rank
+                self.loaded_agent_workspaces[key] = destination
         return activity
 
     def notify_settled_scopes(self, activity):
@@ -784,8 +798,9 @@ class PickerApplication(Adw.Application):
             project, stream = target
             scope = backend.stream_scope(project, stream) if stream else backend.project_scope(project)
             workspace = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
-            is_current = current_workspace == workspace or (not stream and current_workspace == backend.project_browser_workspace_name(project))
-            is_open = is_current or (workspace in live_names and backend.scope_is_open(session, scope))
+            names = backend.scope_workspace_names(project, stream)
+            is_current = current_workspace in names or (not stream and current_workspace == backend.project_browser_workspace_name(project))
+            is_open = is_current or (live_names.intersection(names) and backend.scope_is_open(session, scope))
             states = activity.get(key, set())
             if not is_open or not states:
                 self.pending_settled_scopes.discard(key)
@@ -813,7 +828,9 @@ class PickerApplication(Adw.Application):
             key = self.context_key(project, stream)
             scope = backend.stream_scope(project, stream) if stream else backend.project_scope(project)
             workspace = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
-            if workspace == active or (workspace in live_names and backend.scope_is_open(session, scope)):
+            destination = getattr(self, 'loaded_agent_workspaces', {}).get(key, workspace)
+            names = backend.scope_workspace_names(project, stream)
+            if destination in live_names and (destination == active or active in names or backend.scope_is_open(session, scope)):
                 states = activity.get(key, set())
                 if "idle" in states and "working" not in states:
                     ready.add(key)
@@ -1082,7 +1099,7 @@ class PickerApplication(Adw.Application):
     def scope_requires_attention(self, project, stream=None):
         scope = backend.stream_scope(project, stream) if stream else backend.project_scope(project)
         workspace = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
-        if self.current_workspace != workspace and not backend.scope_is_open(self.session, scope):
+        if self.current_workspace not in backend.scope_workspace_names(project, stream) and not backend.scope_is_open(self.session, scope):
             return False
         states = self.agent_activity.get(self.context_key(project, stream), set())
         return "idle" in states
@@ -1130,8 +1147,9 @@ class PickerApplication(Adw.Application):
                 self.refresh_attention_stack(self.agent_activity)
                 current_key = next((self.context_key(project, stream)
                                     for project, stream in self.context_scope_targets
-                                    if (backend.stream_workspace_name(project, stream) if stream
-                                        else backend.workspace_name(project)) == self.current_workspace), None)
+                                    if getattr(self, 'loaded_agent_workspaces', {}).get(self.context_key(project, stream),
+                                        backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project))
+                                        == self.current_workspace), None)
                 newest = self.attention_stack.newest(exclude=current_key)
                 scopes = [
                     backend.stream_scope(project, stream) if stream else backend.project_scope(project)
@@ -1144,7 +1162,9 @@ class PickerApplication(Adw.Application):
             for project, stream in self.context_scope_targets:
                 scope = backend.stream_scope(project, stream) if stream else backend.project_scope(project)
                 workspace = backend.stream_workspace_name(project, stream) if stream else backend.workspace_name(project)
-                ordered.append((scope, workspace))
+                workspace = getattr(self, 'loaded_agent_workspaces', {}).get(self.context_key(project, stream), workspace)
+                if workspace:
+                    ordered.append((scope, workspace))
             anchor = next((index for index, (_, workspace) in enumerate(ordered)
                            if workspace == self.current_workspace), -1 if direction == 1 else 0)
             for offset in range(1, len(ordered) + 1):
@@ -1257,7 +1277,7 @@ class PickerApplication(Adw.Application):
                 current_stream = next((
                     stream for stream in streams
                     if not stream.get("archivedAt")
-                    and backend.stream_workspace_name(project, stream) == self.current_workspace
+                    and self.current_workspace in backend.scope_workspace_names(project, stream)
                 ), None)
                 if current_stream:
                     self.expanded_project_ids.add(project["id"])
@@ -1572,7 +1592,7 @@ class PickerApplication(Adw.Application):
                 stream = next((
                     item for item in streams
                     if not item.get("archivedAt")
-                    and backend.stream_workspace_name(project, item) == active_workspace
+                    and active_workspace in backend.scope_workspace_names(project, item)
                 ), None)
                 if stream:
                     selected_scope = {
@@ -1619,11 +1639,11 @@ class PickerApplication(Adw.Application):
             return
         workspace = backend.stream_workspace_name(row.project, stream) if stream else backend.workspace_name(row.project)
         try:
-            window_count = len(backend.workspace_clients(workspace))
+            window_count = len(backend.scope_workspace_clients(row.project, stream))
         except Exception as error:
             backend.notify_error(str(error))
             return
-        retained = "Pi sessions and stream artifacts are retained." if stream else "All stream workspaces remain open and independent."
+        retained = "Both the stream and its Editor companion are included. Pi sessions and stream artifacts are retained." if stream else "All stream workspaces remain open and independent."
         dialog = Adw.MessageDialog.new(
             self.window,
             f"Close {scope_name}?",

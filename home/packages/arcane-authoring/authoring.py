@@ -16,14 +16,16 @@ from urllib.request import urlopen
 
 from entries import atomic_write, ensure_entry, entry_choices, locked, read_regular, safe_directory, uuid_string
 from hyprland_control import desktop_argv, rule_args
-from project_object import RegistryError, read_registry, read_stream_registry_view, stream_workspace_name
+from project_object import (RegistryError, read_registry, read_stream_registry_view, stream_workspace_name,
+                            stream_workspace_names, validate_stream_editor_workspace)
 from agent_browser import app_launch_matches
 
 PROJECT = '8e1b4cba-4b71-4b0c-902b-9ea9ea57bbc3'
 CONTENT = Path(os.environ.get('ARCANE_AUTHORING_CONTENT', str(Path.home() / 'matrix/data/arcane-codex-notion/mdx-authoring')))
 CODE = Path(os.environ.get('ARCANE_AUTHORING_CODE', str(Path.home() / 'matrix/projects/arcane-codex-notion')))
 DATA = Path(os.environ.get('PROJECT_OBJECT_DATA_DIR', str(Path.home() / '.local/share/project-object')))
-RUNTIME = Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid()))) / 'arcane-authoring'
+OBJECT_RUNTIME = Path(os.environ.get('PROJECT_OBJECT_RUNTIME_DIR', str(Path(os.environ.get('XDG_RUNTIME_DIR', '/run/user/' + str(os.getuid()))) / 'project-object')))
+RUNTIME = OBJECT_RUNTIME.parent / 'arcane-authoring'
 STATE = Path(os.environ.get('XDG_STATE_HOME', str(Path.home() / '.local/state'))) / 'arcane-authoring'
 HYPRCTL = os.environ.get('ARCANE_AUTHORING_HYPRCTL', 'hyprctl')
 
@@ -68,7 +70,7 @@ def resolve_scope(workspace=None, stream_id=None):
         if view.get('errors'):
             raise ValueError('Stream registry needs repair: ' + '; '.join(view['errors']))
         matches.extend((project, s) for s in view['streams'] if not s.get('archivedAt') and
-                       (s['id'] == stream_id if stream_id else stream_workspace_name(project['name'], s['name']) == workspace))
+                       (s['id'] == stream_id if stream_id else workspace in stream_workspace_names(project['name'], s['name'])))
     if len(matches) != 1:
         if stream_id or matches:
             raise ValueError('Unknown or ambiguous active project/stream')
@@ -96,7 +98,7 @@ def same_window(record, clients, workspace):
     for client in clients:
         if (client.get('mapped') and all(client.get(k) == record.get(k) for k in ('address', 'pid', 'class'))
                 and process_start(client['pid']) == record['start']):
-            if client.get('workspace', {}).get('name') != workspace:
+            if client.get('workspace', {}).get('name') not in (workspace if isinstance(workspace, tuple) else (workspace,)):
                 raise ValueError('An authoring window was moved to another workspace; refusing to relocate it silently')
             return client
     return None
@@ -303,8 +305,9 @@ def verify_invoking_workspace(workspace):
             os.environ.pop('PROJECT_OBJECT_WORKSPACE_NAME', None)
         else:
             os.environ['PROJECT_OBJECT_WORKSPACE_NAME'] = old
-    if actual != workspace:
+    if actual not in (workspace if isinstance(workspace, tuple) else (workspace,)):
         raise ValueError('Explicit stream does not match the invoking terminal workspace; refusing to launch')
+    return actual
 
 
 def verify_picker_handoff(workspace):
@@ -319,15 +322,18 @@ def verify_picker_handoff(workspace):
     argv = (Path('/proc') / str(parent) / 'cmdline').read_bytes().split(b'\0')
     if (record.get('pid') != parent or command not in allowed or os.fsencode(command) not in argv):
         raise ValueError('Entry handoff must come from the verified project picker')
-    if query('activeworkspace')['name'] != workspace:
+    actual = query('activeworkspace')['name']
+    if actual not in (workspace if isinstance(workspace, tuple) else (workspace,)):
         raise ValueError('Picker target is not the current stream workspace')
+    return actual
 
 
 def detach_picker_handoff():
     # The daemon can be shown on another workspace while Next starts. Do not
     # let that later GUI window become the launch helper's invoking ancestor.
-    # Verify the picker first, then detach this one authoring operation; normal
-    # agent handoffs retain their invoking-terminal ancestry checks.
+    # Prove the picker or invoking terminal first, then detach the operation.
+    # Placement can now use its verified companion target without an ancestor
+    # main-workspace window overriding it. Never detach before scope proof.
     parent = os.getpid()
     sys.stdout.flush()
     sys.stderr.flush()
@@ -367,33 +373,114 @@ def launch_terminal(args, class_name, workspace, *, from_hotkey=False):
             raise RuntimeError('Could not disable terminal placement rule')
 
 
+def validate_editor_role(project, stream):
+    registry, _ = read_registry(DATA / 'projects.json', DATA)
+    return validate_stream_editor_workspace(DATA, registry, project, stream)
+
+
+def migrate_owned_panes(state, stream, main, editor):
+    clients = query('clients')
+    moves = []
+    for role in ('nvim', 'pi', 'preview'):
+        if role == 'pi' and isinstance(state.get(role), dict) and state[role].get('class') != 'arcane-pi-' + stream['id']:
+            state.pop(role, None)
+            continue
+        client = same_window(state.get(role), clients, (main, editor))
+        if client is None or client.get('workspace', {}).get('name') == editor:
+            continue
+        expected = ('arcane-nvim-' if role == 'nvim' else 'arcane-pi-') + stream['id']
+        owned = (app_launch_matches(client, state.get('previewLaunch')) if role == 'preview' and state.get('previewLaunch')
+                 else client.get('class') == expected if role != 'preview' else False)
+        if role == 'pi' and not owned:
+            # Earlier authoring reused ordinary main-workspace agents. Leave
+            # those sessions and windows untouched, and create a companion agent.
+            state.pop('pi', None)
+            continue
+        if not owned or client.get('grouped') or client.get('fullscreen'):
+            raise ValueError('Cannot safely relocate an existing authoring pane')
+        if role == 'pi' and find_pi(stream['id'], main, clients, client['address']) != client:
+            raise ValueError('Cannot verify the existing authoring agent')
+        moves.append(client)
+    # Validate the full migration before moving any window.
+    for client in moves:
+        desktop('movetoworkspacesilent', f"name:{editor},address:{client['address']}")
+        if same_window(record_window(client), query('clients'), editor) is None:
+            raise ValueError('Authoring pane relocation could not be verified')
+
+
+def restored_editor_pi(project, stream, editor):
+    helper = Path(shutil.which('project-picker-tui') or '/missing/project-picker-tui').resolve()
+    implementation = helper.with_name('.project-picker-tui-wrapped')
+    api = runpy.run_path(str(implementation if implementation.exists() else helper))
+    snapshot = api['read_workspace_snapshot'](project, stream)
+    if not snapshot:
+        return []
+    live = api['live_pi_session_ids'](project, stream)
+    retained = set()
+    for window in snapshot.get('windows', []):
+        if not isinstance(window, dict) or window.get('workspace', {}).get('name') != editor or window.get('class') != 'arcane-pi-' + stream['id']:
+            continue
+        for record in window.get('piSessions', []):
+            session = record.get('sessionId') if isinstance(record, dict) else None
+            if isinstance(session, str) and session not in live and api['session_id_exists'](project, stream, session):
+                retained.add(session)
+    if len(retained) > 1:
+        raise ValueError('Multiple retained Editor sessions; choose which Pi session to resume explicitly')
+    return ['--session', retained.pop()] if retained else []
+
+
 def open_view(args):
+    requested_at = time.monotonic_ns()
     # Hotkeys inherit compositor env, not a Pi terminal. Capture the workspace
     # exactly once; explicit scoped agent calls use their verified target instead.
-    workspace = query('activeworkspace')['name'] if not args.stream else None
-    scope = resolve_scope(workspace=workspace, stream_id=args.stream)
+    origin = query('activeworkspace')['name'] if not args.stream else None
+    scope = resolve_scope(workspace=origin, stream_id=args.stream)
     if scope is None:
         run(['project-picker'])
         return
-    _, stream, workspace = scope
+    project, stream, main = scope
+    workspace = validate_editor_role(project, stream)
     if any(c in workspace for c in ';[],\r\n\0'):
         raise ValueError('Workspace name cannot be represented safely')
     from_picker = getattr(args, 'from_picker', False)
     if args.stream:
-        if from_picker:
-            verify_picker_handoff(workspace)
-            detach_picker_handoff()
-        else:
-            verify_invoking_workspace(workspace)
+        origin = verify_picker_handoff((main, workspace)) if from_picker else verify_invoking_workspace((main, workspace))
+        detach_picker_handoff()
+    elif origin == workspace:
+        # A companion belongs to exactly one stream, so its return target is
+        # that stream's main workspace, never the project-wide browser.
+        desktop('workspace', 'name:' + main)
+        return
     choices = entry_choices(CONTENT, PROJECT, stream['id'])
     if not choices['linked'] and not args.bind_page and not getattr(args, 'create_entry', False):
         run(['project-picker', '--entries', '--project-id', PROJECT, '--stream-id', stream['id']])
         return
     private_directory(RUNTIME)
     private_directory(STATE)
+    # A shortcut switches only after verifying role ownership. Explicit agent
+    # --no-focus handoffs can create the companion silently without switching.
+    focus = not args.no_focus and not os.environ.get('PI_CODING_AGENT')
     with locked(RUNTIME / (stream['id'] + '.lock'), nonblocking=True):
+        closed_at = read_regular(RUNTIME / (stream['id'] + '.lock')).strip()
+        if closed_at and (not closed_at.isdigit() or int(closed_at) >= requested_at):
+            raise ValueError('Stream closed after this Editor request began; open it again deliberately')
+        # Archive/close use this same lock through their lifecycle update. An
+        # operation resolved before archive must not resurrect an inactive stream.
+        fresh = resolve_scope(stream_id=stream['id'])
+        if (fresh is None or fresh[0].get('id') != project.get('id') or fresh[1]['id'] != stream['id']
+                or fresh[2] != main or validate_editor_role(fresh[0], fresh[1]) != workspace):
+            raise ValueError('Stream identity changed before Editor opening; retry from its current workspace')
+        project, stream, _ = fresh
         state_file = RUNTIME / (stream['id'] + '.windows.json')
         state = json.loads(read_regular(state_file)) if state_file.exists() else {}
+        existing = [c for c in query('clients') if c.get('mapped') and c.get('workspace', {}).get('name') == workspace]
+        if existing and state.get('editorWorkspace') != workspace:
+            raise ValueError('Editor workspace already contains unowned windows; refusing to adopt it')
+        migrate_owned_panes(state, stream, main, workspace)
+        state['editorWorkspace'] = workspace
+        atomic_write(state_file, state)
+        if focus and query('activeworkspace')['name'] == origin:
+            desktop('workspace', 'name:' + workspace)
         code = select_code(stream)
         entry = ensure_entry(CONTENT, PROJECT, stream['id'], stream['name'], args.bind_page,
                              adopt_title=not getattr(args, 'create_entry', False))
@@ -413,8 +500,9 @@ def open_view(args):
                 raise ValueError('Authoring agent has no verified activity record yet; retry after it starts')
         if pi is None:
             pi = launch_terminal(['project-terminal', '--project-id', PROJECT, '--stream-id', stream['id'],
-                                 '--class', pi_class, '--directory', str(Path(entry['file']).parent), '--', 'pi'], pi_class, workspace,
-                                 from_hotkey=not args.stream or from_picker)
+                                 '--class', pi_class, '--directory', str(Path(entry['file']).parent), '--', 'pi',
+                                 *restored_editor_pi(project, stream, workspace)], pi_class, workspace,
+                                 from_hotkey=True)
         state['pi'] = record_window(pi)
         atomic_write(state_file, state)
         nvim_class = 'arcane-nvim-' + stream['id']
@@ -422,7 +510,7 @@ def open_view(args):
         if nvim is None:
             nvim = launch_terminal(['kitty', '--class', nvim_class, '--title', 'Codex · ' + stream['name'],
                                     '--directory', str(Path(entry['file']).parent), '--', 'nvim',
-                                    '--listen', str(RUNTIME / (stream['id'] + '.nvim.sock')), '--', entry['file']], nvim_class, workspace, from_hotkey=not args.stream or from_picker)
+                                    '--listen', str(RUNTIME / (stream['id'] + '.nvim.sock')), '--', entry['file']], nvim_class, workspace, from_hotkey=True)
         state['nvim'] = record_window(nvim)
         atomic_write(state_file, state)
         preview = same_window(state.get('preview'), query('clients'), workspace)
@@ -488,6 +576,18 @@ def main():
         else:
             open_view(args)
     except BlockingIOError:
+        try:
+            if not args.no_focus and not os.environ.get('PI_CODING_AGENT') and not args.stream:
+                current = query('activeworkspace')['name']
+                scope = resolve_scope(workspace=current)
+                if scope:
+                    project, stream, main = scope
+                    target = validate_editor_role(project, stream)
+                    state_file = RUNTIME / (stream['id'] + '.windows.json')
+                    if current == main and state_file.exists() and json.loads(read_regular(state_file)).get('editorWorkspace') == target:
+                        desktop('workspace', 'name:' + target)
+        except (OSError, ValueError, RuntimeError, RegistryError) as error:
+            print('arcane-authoring: could not return to starting Editor: ' + str(error), file=sys.stderr)
         print('arcane-authoring: this stream is already opening', flush=True)
     except Exception as error:
         print('arcane-authoring: ' + str(error), file=sys.stderr)
