@@ -192,6 +192,69 @@ print(fixture.read_text())
         self.assertIn("Pi is still working", result.stderr)
         self.assertFalse((self.project_home / "snapshots" / "workspace.json").exists())
 
+    def test_unregistered_starting_pi_in_normal_terminal_refuses_close(self):
+        process = subprocess.Popen([os.sys.executable, '-c',
+            'import ctypes,time; ctypes.CDLL(None).prctl(15,b"pi",0,0,0); print("ready",flush=True); time.sleep(30)'],
+            stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(process.stdout.readline().strip(), 'ready')
+            window = client()
+            window['pid'] = os.getpid()
+            self.write_fixtures(clients=[window])
+            result = self.run_snapshot('--check-only')
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('still starting', result.stderr)
+            self.assertFalse((self.project_home / 'snapshots/workspace.json').exists())
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+            process.stdout.close()
+
+    def test_check_only_never_replaces_restoration_snapshot(self):
+        self.write_activity()
+        self.assertEqual(self.run_snapshot().returncode, 0)
+        target = self.project_home / 'snapshots/workspace.json'
+        original = target.read_bytes()
+        result = self.run_snapshot('--check-only')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['projectId'], self.project_id)
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_remember_working_conversation_is_not_close_permission(self):
+        self.write_activity(state='working')
+        result = self.run_snapshot('--remember')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        target = self.project_home / 'snapshots/workspace.json'
+        original = target.read_bytes()
+        self.assertEqual(json.loads(original)['windows'][0]['piSessionId'], 'restore-session-123')
+        result = self.run_snapshot('--check-only')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('still working', result.stderr)
+        self.assertEqual(target.read_bytes(), original)
+
+    def test_remember_keeps_missing_chat_when_another_main_chat_is_live(self):
+        self.write_activity(session_id='live-chat')
+        self.assertEqual(self.run_snapshot().returncode, 0)
+        target = self.project_home / 'snapshots/workspace.json'
+        saved = json.loads(target.read_text())
+        missing = {**saved['windows'][0], 'address': '0xdead', 'pid': 999,
+                   'piSessions': [{'sessionId': 'missing-chat'}], 'piSessionId': 'missing-chat'}
+        saved['windows'].append(missing)
+        target.write_text(json.dumps(saved))
+        result = self.run_snapshot('--remember')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads(target.read_text())
+        self.assertEqual({r['sessionId'] for w in saved['windows'] for r in w.get('piSessions', [])}, {'live-chat', 'missing-chat'})
+
+    def test_remember_does_not_erase_absent_conversation(self):
+        self.write_activity()
+        self.assertEqual(self.run_snapshot().returncode, 0)
+        self.write_fixtures(clients=[])
+        result = self.run_snapshot('--remember')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        saved = json.loads((self.project_home / 'snapshots/workspace.json').read_text())
+        self.assertEqual(saved['windows'][0]['piSessionId'], 'restore-session-123')
+
     def test_shared_kitty_process_is_protected_but_not_misattributed_to_os_windows(self):
         self.write_activity()
         clients = json.loads((self.fixtures / "clients.json").read_text())

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import time
 import unicodedata
@@ -500,6 +503,85 @@ def write_json_atomic(file: Path, value: object) -> None:
             raise AtomicWriteCommittedError(f"{file} was replaced, but durability confirmation failed: {error}") from error
         temporary.unlink(missing_ok=True)
         raise
+
+
+@contextmanager
+def project_workspace_lock(runtime, project_id):
+    """Serialize project Browser closure with the beginning of workspace entry."""
+    if not isinstance(project_id, str) or not re.fullmatch(r'[A-Za-z0-9-]{1,200}', project_id):
+        raise RegistryError('Invalid project workspace lock identity')
+    ensure_private_directory(runtime)
+    descriptor = os.open(runtime / ('project-' + project_id + '.lock'), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise RegistryError('Unsafe project workspace lock')
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise RuntimeError('Another workspace in this project is opening or closing; retry when it finishes') from error
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def merge_retained_windows(previous, current, main_workspace, *, partial=False):
+    """Keep missing-pane conversations, not obsolete sessions in a live pane.
+
+    Partial close is special: even an earlier session from the same pane may
+    already have been closed and must remain recoverable until close completes.
+    """
+    def role(window):
+        return window.get('workspace', {}).get('name') or main_workspace
+    def identity(window):
+        return (window.get('address'), window.get('pid'), role(window))
+    def sessions(window):
+        records = window.get('piSessions')
+        if isinstance(records, list):
+            return [r for r in records if isinstance(r, dict) and isinstance(r.get('sessionId'), str)]
+        return [{'sessionId': window['piSessionId']}] if isinstance(window.get('piSessionId'), str) else []
+    result = list(current)
+    seen = {(role(w), r['sessionId']) for w in current for r in sessions(w)}
+    live_panes = {identity(w) for w in current if sessions(w)}
+    for window in previous:
+        if not isinstance(window, dict):
+            raise RegistryError('Invalid retained window record')
+        records = sessions(window)
+        if not partial and identity(window) in live_panes:
+            continue  # A proven live pane supersedes its own earlier conversation.
+        retained = [r for r in records if (role(window), r['sessionId']) not in seen]
+        if retained:
+            saved = {**window, 'piSessions': retained}
+            saved.pop('piSessionId', None)
+            if len(retained) == 1:
+                saved['piSessionId'] = retained[0]['sessionId']
+            result.append(saved)
+            seen.update((role(window), r['sessionId']) for r in retained)
+        elif partial and not records and identity(window) not in {identity(w) for w in result}:
+            result.append(window)
+    # Restoration sorts by order: current conversations must remain ahead of
+    # retained closed panes even when their old compositor orders were smaller.
+    return [{**window, 'order': index} for index, window in enumerate(result)]
+
+
+def process_has_launch_id(pid, launch_id):
+    """Prove a launch through a live process or its waiting launcher ancestry."""
+    marker = ('PROJECT_OBJECT_LAUNCH_ID=' + launch_id).encode()
+    seen = set()
+    while type(pid) is int and pid > 1 and pid not in seen:
+        seen.add(pid)
+        try:
+            root = Path('/proc') / str(pid)
+            if marker in (root / 'environ').read_bytes().split(b'\0'):
+                return True
+        except OSError:
+            pass
+        try:
+            text = (Path('/proc') / str(pid) / 'stat').read_text()
+            pid = int(text[text.rfind(')') + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return False
 
 
 def find_project(registry: dict, project_id: str | None = None, workspace: str | None = None) -> dict | None:

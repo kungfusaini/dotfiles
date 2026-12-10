@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BACKEND_COMMAND = SCRIPT_DIR / "project-picker-tui"
@@ -545,7 +546,7 @@ class PickerApplication(Adw.Application):
                 self.entry_error.set_text(error)
                 return GLib.SOURCE_REMOVE
             try:
-                backend.enter_stream(project, stream, self.session, False)
+                backend.enter_registered_stream(project, stream, self.session, False)
                 subprocess.Popen(arguments, start_new_session=True)
                 self.entry_target = None
                 self.dismiss_window()
@@ -1505,7 +1506,7 @@ class PickerApplication(Adw.Application):
                 self.toggle_selected_project()
                 return
             if isinstance(row, ProjectWorkspaceRow):
-                backend.enter_project(row.project, self.session, row.state == "closed")
+                backend.enter_registered_project(row.project, self.session, row.state == "closed")
             else:
                 self.prepare_existing_stream_open(row.project, row.stream, row.state == "closed")
                 return
@@ -1525,6 +1526,8 @@ class PickerApplication(Adw.Application):
         if self.pending_stream_open_id is not None:
             return
         self.pending_stream_open_id = stream["id"]
+        self.pending_stream_open_at = time.monotonic_ns()
+        self.pending_stream_open_origin = backend.active_workspace_name()
         self.set_normal_actions_enabled(False)
         self.footer_hint.set_text(f"Preparing {stream['name']}…")
 
@@ -1547,7 +1550,8 @@ class PickerApplication(Adw.Application):
             self.show_list()
             return False
         try:
-            backend.enter_stream(project, stream, self.session, launch_terminal, pi_arguments=pi_arguments)
+            backend.enter_registered_stream(project, stream, self.session, launch_terminal, pi_arguments=pi_arguments,
+                                            requested_at=self.pending_stream_open_at, origin=self.pending_stream_open_origin)
         except Exception as open_error:
             backend.notify_error(str(open_error))
             self.show_list()
@@ -1940,7 +1944,7 @@ class PickerApplication(Adw.Application):
             self.stream_create_button.set_sensitive(False)
             return False
         try:
-            backend.enter_stream(self.selected_project, stream, self.session, True, pi_arguments=[])
+            backend.enter_registered_stream(self.selected_project, stream, self.session, True, pi_arguments=[])
         except Exception as open_error:
             self.stream_create_error.set_text(f"Stream created, but could not be opened: {open_error}")
             self.stream_create_error.set_visible(True)
@@ -2084,7 +2088,7 @@ class PickerApplication(Adw.Application):
             self.expanded_project_ids.add(project["id"])
             self.selected_scope = {"kind": "project", "projectId": project["id"]}
             self.save_picker_state()
-            backend.enter_project(project, self.session, True)
+            backend.enter_registered_project(project, self.session, True)
         except Exception as error:
             self.create_error.set_text(str(error))
             self.create_error.set_visible(True)

@@ -680,7 +680,7 @@ class PickerTests(unittest.TestCase):
         project_scope = self.picker.project_scope(self.project)
         stream_scope = self.picker.stream_scope(self.project, stream)
         session = {"version": 2, "hyprlandInstance": "test-instance", "openWorkspaces": [project_scope, stream_scope]}
-        success = mock.Mock(returncode=0, stdout="", stderr="")
+        success = mock.Mock(returncode=0, stdout=json.dumps({'version': 1, 'projectId': self.project['id'], 'scope': 'project', 'windows': []}), stderr="")
         commands = []
         def run(command):
             commands.append(command)
@@ -688,12 +688,12 @@ class PickerTests(unittest.TestCase):
         with mock.patch.object(self.picker, "run", side_effect=run), \
              mock.patch.object(self.picker, "active_workspace_name", return_value="Elsewhere"), \
              mock.patch.object(self.picker, "live_workspace_exists", return_value=True), \
-             mock.patch.object(self.picker, "workspace_clients", side_effect=[[], []]), \
+             mock.patch.object(self.picker, "workspace_clients", return_value=[]), \
              mock.patch.object(self.picker, "write_json_atomic"):
             self.picker.close_project(self.project, session)
         self.assertEqual(session["openWorkspaces"], [stream_scope])
         self.assertIn(
-            [self.picker.PROJECT_SNAPSHOT, "--project-id", self.project["id"], "--project-scope"],
+            [self.picker.PROJECT_SNAPSHOT, '--check-only', "--project-id", self.project["id"], "--project-scope"],
             commands,
         )
         self.assertFalse(any("--stream-id" in command for command in commands))
@@ -702,34 +702,40 @@ class PickerTests(unittest.TestCase):
         stream = {"id": str(uuid.uuid4()), "name": "Focused Work"}
         scope = self.picker.stream_scope(self.project, stream)
         session = {"version": 2, "hyprlandInstance": "test-instance", "openWorkspaces": [scope]}
-        success = mock.Mock(returncode=0, stdout="", stderr="")
-        client = {"address": "0xabc", "workspace": {"name": "Alpha · Focused Work"}}
+        snapshot = {'version': 1, 'projectId': self.project['id'], 'streamId': stream['id'], 'scope': 'stream', 'windows': []}
+        success = mock.Mock(returncode=0, stdout=json.dumps(snapshot), stderr="")
+        client = {"address": "0xabc", 'pid': 123, 'class': 'kitty', "workspace": {"name": "Alpha · Focused Work"}}
         browser_client = {"address": "0xdef", "workspace": {"name": "Alpha · Browser"}}
         commands = []
+        windows = [client]
         def run(command):
             commands.append(command)
+            if 'closewindow' in command:
+                windows.clear()
             return success
         with mock.patch.object(self.picker, "run", side_effect=run), \
+             mock.patch.object(self.picker, 'process_start_time', return_value='10'), \
              mock.patch.object(self.picker, "active_workspace_name", return_value="Elsewhere"), \
-             mock.patch.object(self.picker, "live_workspace_exists", return_value=True), \
+             mock.patch.object(self.picker, 'load_stream_registry_view', return_value={'streams': [stream], 'errors': []}), \
              mock.patch.object(self.picker, "workspace_clients", return_value=[browser_client]), \
-             mock.patch.object(self.picker, 'scope_workspace_clients', side_effect=[[client], [], []]), \
+             mock.patch.object(self.picker, 'scope_workspace_clients', side_effect=lambda *_: list(windows)), \
+             mock.patch.object(self.picker, 'live_workspace_exists', side_effect=lambda name: name != self.project['name']), \
              mock.patch.object(self.picker, "write_json_atomic") as write:
             self.picker.close_stream(self.project, stream, session)
         self.assertEqual(session["openWorkspaces"], [])
-        self.assertIn([self.picker.PROJECT_SNAPSHOT, "--project-id", self.project["id"], "--stream-id", stream["id"]], commands)
+        self.assertIn([self.picker.PROJECT_SNAPSHOT, '--check-only', "--project-id", self.project["id"], "--stream-id", stream["id"]], commands)
         self.assertIn([self.picker.HYPRCTL, "dispatch", "closewindow", "address:0xabc"], commands)
         checkpoint = [str(Path(self.picker.__file__).with_name("project-browser")), "checkpoint-close", "--project-id", self.project["id"]]
         self.assertIn(checkpoint, commands)
-        self.assertLess(commands.index(checkpoint), commands.index([self.picker.PROJECT_SNAPSHOT, "--project-id", self.project["id"], "--stream-id", stream["id"]]))
+        self.assertGreater(commands.index(checkpoint), commands.index([self.picker.PROJECT_SNAPSHOT, '--check-only', "--project-id", self.project["id"], "--stream-id", stream["id"]]))
         self.assertNotIn([self.picker.HYPRCTL, "dispatch", "closewindow", "address:0xdef"], commands)
-        write.assert_called_once()
+        self.assertEqual(write.call_args.args[0], self.picker.SESSION_PATH)
 
     def test_close_pauses_captured_pi_and_resumes_it_when_revalidation_refuses(self):
         stream = {"id": str(uuid.uuid4()), "name": "Focused Work"}
         scope = self.picker.stream_scope(self.project, stream)
         session = {"version": 2, "hyprlandInstance": "test-instance", "openWorkspaces": [scope]}
-        success = mock.Mock(returncode=0, stdout="snapshot\n", stderr="")
+        success = mock.Mock(returncode=0, stdout=json.dumps({'version': 1, 'projectId': self.project['id'], 'streamId': stream['id'], 'scope': 'stream', 'windows': []}), stderr="")
         refused = mock.Mock(returncode=1, stdout="", stderr="Pi is still working")
         with mock.patch.object(self.picker, "live_workspace_exists", return_value=True), \
              mock.patch.object(self.picker, "run", side_effect=[success, refused]), \
@@ -739,7 +745,7 @@ class PickerTests(unittest.TestCase):
              mock.patch.object(self.picker.os, "pidfd_open", return_value=99) as pidfd_open, \
              mock.patch.object(self.picker.signal, "pidfd_send_signal") as send_signal, \
              mock.patch.object(self.picker.os, "close") as close_fd, \
-             mock.patch.object(self.picker, "workspace_clients") as clients:
+             mock.patch.object(self.picker, "workspace_clients", return_value=[]) as clients:
             with self.assertRaisesRegex(RuntimeError, "Pi is still working"):
                 self.picker.close_workspace(self.project, session, stream, authoring_locked=True)
         pidfd_open.assert_called_once_with(4242)
@@ -748,7 +754,6 @@ class PickerTests(unittest.TestCase):
             mock.call(99, self.picker.signal.SIGCONT),
         ])
         close_fd.assert_called_once_with(99)
-        clients.assert_not_called()
         self.assertEqual(session["openWorkspaces"], [scope])
 
     def test_archive_registered_stream_preserves_sibling_created_after_confirmation_opens(self):
@@ -829,9 +834,10 @@ class PickerTests(unittest.TestCase):
         project = {**self.project, "archivedAt": None, "updatedAt": "before"}
         registry = {"version": 1, "projects": [project]}
         calls = []
-        with mock.patch.object(self.picker, "load_stream_registry", return_value={"version": 1, "streams": [stream_one, stream_two]}), \
+        with mock.patch.object(self.picker, 'live_workspace_exists', return_value=False), \
+             mock.patch.object(self.picker, "load_stream_registry", return_value={"version": 1, "streams": [stream_one, stream_two]}), \
              mock.patch.object(self.picker, "close_stream", side_effect=lambda _project, stream, _session, **_kwargs: calls.append(("stream", stream["id"]))), \
-             mock.patch.object(self.picker, "close_project", side_effect=lambda _project, _session: calls.append(("project", project["id"]))), \
+             mock.patch.object(self.picker, "close_project", side_effect=lambda _project, _session, **_kwargs: calls.append(("project", project["id"]))), \
              mock.patch.object(self.picker, "write_json_atomic") as write:
             self.picker.archive_project(project, registry, self.session)
         self.assertEqual(calls, [("stream", stream_one["id"]), ("stream", stream_two["id"]), ("project", project["id"])])
@@ -861,7 +867,8 @@ class PickerTests(unittest.TestCase):
         stream = {"id": str(uuid.uuid4()), "name": "One", "archivedAt": None}
         project = {**self.project, "archivedAt": None, "updatedAt": "before"}
         registry = {"version": 1, "projects": [project]}
-        with mock.patch.object(self.picker, "load_stream_registry", return_value={"version": 1, "streams": [stream]}), \
+        with mock.patch.object(self.picker, 'live_workspace_exists', return_value=False), \
+             mock.patch.object(self.picker, "load_stream_registry", return_value={"version": 1, "streams": [stream]}), \
              mock.patch.object(self.picker, "close_stream", side_effect=RuntimeError("window refused")), \
              mock.patch.object(self.picker, "close_project"), \
              mock.patch.object(self.picker, "write_json_atomic") as write:

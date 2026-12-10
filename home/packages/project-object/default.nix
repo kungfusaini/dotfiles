@@ -54,12 +54,12 @@ stdenvNoCC.mkDerivation {
   postFixup = ''
     wrapGApp "$out/bin/project-picker-gui" \
       --prefix PYTHONPATH : ${control.pythonPath} \
-      --prefix PATH : ${lib.makeBinPath [ fd git hyprland libnotify ]} \
+      --prefix PATH : ${lib.makeBinPath [ fd git neovim hyprland libnotify ]} \
       --set PROJECT_OBJECT_TERMINAL "$out/bin/project-terminal" \
       ${lib.optionalString (backlogLauncher != null) ''--set PROJECT_OBJECT_BACKLOG "${backlogLauncher}/bin/project-backlog"''}
     wrapProgram "$out/bin/project-picker-tui" \
       --prefix PYTHONPATH : ${control.pythonPath} \
-      --prefix PATH : ${lib.makeBinPath [ git kitty hyprland libnotify ]} \
+      --prefix PATH : ${lib.makeBinPath [ git kitty neovim hyprland libnotify ]} \
       --set PROJECT_OBJECT_TERMINAL "$out/bin/project-terminal" \
       ${lib.optionalString (backlogLauncher != null) ''--set PROJECT_OBJECT_BACKLOG "${backlogLauncher}/bin/project-backlog"''}
     wrapProgram "$out/bin/project-snapshot" \
