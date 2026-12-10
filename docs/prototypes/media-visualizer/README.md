@@ -29,3 +29,37 @@ global keyboard input is used. The review server launched for this session is a
 transient `media-visualizer-preview.service` user unit, limited to four hours;
 it is not enabled at login. System-wide integration and real audio input remain
 separate approval steps.
+
+## Actual native preview
+
+`native.html` shows captured pixels from the real Waybar/CAVA module, not a CSS
+approximation. Its loop is 36 actual rendered frames driven by a changing
+synthetic audio mix in the isolated test desktop. Bass, treble and silent
+buttons select still captures. No personal playback/microphone is recorded.
+The icon is shown at its captured 61 × 30 px module footprint (including
+padding) and at 4×; this intentionally exposes the wider, stepped native shape.
+The original concept remains unchanged apart from a comparison link.
+
+Generate the opt-in runner described in `docs/waybar-visualizer.md`, then run:
+
+```sh
+"$runner/bin/waybar-visualizer-test" --preview
+```
+
+The isolation helper prints the retained capture directory. Copy only its
+`native-playing.gif`, `native-{bass,treble,silent}.png` and `native-preview.json`
+into this directory's `rendered/` subdirectory. Generated captures are ignored
+by Git; runtime graphs/logs/audio fixtures must not be served or committed.
+The metadata records frame count, timing, dimensions and synthetic provenance.
+
+With the preview server running, the focused browser check is:
+
+```sh
+pi-browser open http://127.0.0.1:18764/native.html
+pi-browser run-code --filename "$PWD/tests/native_visualizer_preview.js"
+pi-browser close
+```
+
+It verifies native-size assets, real recorded frame changes, the three still
+states, stable layout, accessible controls, reduced motion and narrow layout.
+This preview does not activate the live Waybar or the pending media shortcuts.

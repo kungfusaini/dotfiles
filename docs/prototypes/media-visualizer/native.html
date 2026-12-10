@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Media icon · actual native rendering</title>
+<link rel="icon" href="rendered/native-bass.png">
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; color: #eee; background: #101216; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .topbar { height: 34px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between; background: #14161c; border-bottom: 1px solid #ffffff0a; font: 13px 'DejaVu Sans', sans-serif; }
+  .workspace { color: #00ff99; }
+  .right, .volume { display: flex; align-items: center; gap: 14px; }
+  .volume { gap: 7px; }
+  svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .native { display: block; width: 61px; height: 30px; image-rendering: pixelated; }
+  main { max-width: 660px; margin: 0 auto; padding: 80px 28px 40px; }
+  .eyebrow { font: 11px ui-monospace, monospace; text-transform: uppercase; letter-spacing: .15em; color: #8c969f; }
+  h1 { font-size: clamp(27px, 5vw, 38px); font-weight: 500; letter-spacing: -.035em; margin: 17px 0 12px; }
+  p { line-height: 1.65; color: #a6adb6; font-size: 15px; }
+  .study { margin: 30px 0; border: 1px solid #ffffff12; border-radius: 16px; background: #171a20; padding: 24px; }
+  .stage { height: 140px; display: flex; align-items: center; justify-content: center; }
+  .enlarged { width: 244px; height: 120px; }
+  .caption { text-align: center; font: 11px ui-monospace, monospace; color: #929ba6; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+  button, a { border: 1px solid #ffffff20; border-radius: 8px; color: #c4cad2; background: transparent; padding: 9px 14px; font: inherit; font-size: 13px; cursor: pointer; text-decoration: none; }
+  button[aria-pressed="true"] { background: #00ff9910; border-color: #00ff995c; color: #72efba; }
+  button:hover, a:hover { border-color: #ffffff60; }
+  button:focus-visible, a:focus-visible { outline: 2px solid #00ff99; outline-offset: 4px; }
+  .status { font-size: 13px; min-height: 42px; }
+  .note { font-size: 12px; color: #808a95; }
+  .error { color: #ffb687; }
+  footer { margin-top: 24px; }
+  @media (max-width: 450px) { .topbar { padding: 0 12px; } .right { gap: 10px; } main { padding-top: 45px; } }
+</style>
+</head>
+<body>
+<header class="topbar" aria-label="Mock desktop bar with actual native icon pixels">
+  <span class="workspace">music</span><span>12:30</span>
+  <div class="right">
+    <img class="native" src="rendered/native-playing.gif" alt="Actual native visualizer recording">
+    <span class="volume"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5Z M15 8a6 6 0 0 1 0 8 M18 5a10 10 0 0 1 0 14"/></svg>65%</span>
+    <span>84%</span>
+  </div>
+</header>
+<main>
+  <div class="eyebrow">Media player / native preview</div>
+  <h1>The real bars, before they go live.</h1>
+  <p>These are pixels captured from the actual Waybar visualizer, reacting to a changing test signal—not the original CSS animation.</p>
+  <div class="study">
+    <div class="stage"><img class="native enlarged" src="rendered/native-playing.gif" alt="Four times enlarged native visualizer recording"></div>
+    <div class="caption">4× detail · actual size in the bar above</div>
+  </div>
+  <div class="controls" role="group" aria-label="Native rendering examples">
+    <button type="button" data-mode="playing" aria-pressed="true">Recorded motion</button>
+    <button type="button" data-mode="bass" aria-pressed="false">Bass</button>
+    <button type="button" data-mode="treble" aria-pressed="false">Treble</button>
+    <button type="button" data-mode="silent" aria-pressed="false">Silent</button>
+  </div>
+  <p class="status" role="status">Recorded motion · actual CAVA response to a changing synthetic audio mix.</p>
+  <p class="note">Recorded in an isolated test desktop with synthetic audio only. No microphone or personal playback was captured. This page does not listen to your current music, and nothing has been deployed. Native bars are wider and stepped compared with the smooth concept.</p>
+  <footer><a href="index.html">Compare the original concept</a></footer>
+</main>
+<script>
+  const sources = { playing: 'native-playing.gif', bass: 'native-bass.png', treble: 'native-treble.png', silent: 'native-silent.png' };
+  const descriptions = {
+    playing: 'Recorded motion · actual CAVA response to a changing synthetic audio mix.',
+    bass: 'Bass · a real 100 Hz test tone raises the leftmost band.',
+    treble: 'Treble · a real 6 kHz test tone raises the rightmost band.',
+    silent: 'Silent · the real module settles into five short grey bars.'
+  };
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  function select(state) {
+    if (state === 'playing' && motion.matches) state = 'bass';
+    document.body.dataset.state = state;
+    document.querySelectorAll('.native').forEach(image => {
+      image.src = `rendered/${sources[state]}`;
+      image.alt = `Actual native visualizer: ${state}`;
+    });
+    document.querySelectorAll('[data-mode]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === state)));
+    document.querySelector('.status').textContent = descriptions[state];
+  }
+  document.querySelectorAll('[data-mode]').forEach(button => button.addEventListener('click', () => select(button.dataset.mode)));
+  document.querySelectorAll('.native').forEach(image => image.addEventListener('error', () => {
+    document.querySelector('.status').textContent = 'Native capture files are missing; regenerate them with the documented isolated preview command.';
+    document.querySelector('.status').classList.add('error');
+  }));
+  motion.addEventListener('change', () => select(document.body.dataset.state || 'playing'));
+  if (motion.matches) select('bass');
+</script>
+</body>
+</html>

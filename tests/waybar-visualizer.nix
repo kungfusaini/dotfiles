@@ -20,6 +20,6 @@ in pkgs.writeShellApplication {
     export VISUALIZER_TEST_STYLE=${../home/config/waybar/style.css}
     exec ${privateX11}/bin/private-x11-run ${python}/bin/python ${./waybar_visualizer_live.py} \
       --config "$VISUALIZER_TEST_CONFIG" --style "$VISUALIZER_TEST_STYLE" \
-      --fonts ${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}
+      --fonts ${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }} "$@"
   '';
 }

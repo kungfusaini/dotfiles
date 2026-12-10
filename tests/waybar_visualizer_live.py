@@ -110,6 +110,45 @@ def tone(env, sink, frequency, seconds=5):
         '--channels', '2', '--format', 's16', str(path)], env)
 
 
+def record_preview(env, bass):
+    """Record real Waybar pixels driven by synthetic audio, never a CSS animation."""
+    frequencies = (100, 350, 1000, 3000, 6000)
+    samples = array.array('h')
+    for n in range(48000 * 7):
+        t = n / 48000
+        value = int(sum(12000 * max(0, math.sin(t * (1.5 + i * .3) + i)) ** 3
+                        * math.sin(2 * math.pi * frequency * t)
+                        for i, frequency in enumerate(frequencies)))
+        value = max(-30000, min(30000, value))
+        samples.extend((value, value))
+    path = ROOT / 'preview-synthetic.raw'
+    path.write_bytes(samples.tobytes())
+    player = start('preview-tone', ['pw-cat', '--playback', '--target', 'viz_a', '--raw',
+                   '--rate', '48000', '--channels', '2', '--format', 's16', str(path)], env)
+    # Include the module's padding, excluding the neighbouring volume label.
+    xs = [x for x in range(volume_position(bass) - 8) for y in range(30)
+          if (lambda p: p[1] > 110 and p[0] < 70 and p[2] < 190)(bass.getpixel((x, y)))]
+    box = (min(xs) - 4, 0, max(xs) + 5, 30)
+    frames, durations = [], []
+    time.sleep(.5)
+    for index in range(36):
+        begin = time.monotonic()
+        frames.append(screenshot(env, f'preview-{index:02}').crop(box))
+        time.sleep(max(0, .12 - (time.monotonic() - begin)))
+        durations.append(round((time.monotonic() - begin) * 1000))
+    (ROOT / 'preview-graph.json').write_text(json.dumps(graph(env), indent=2))
+    assert len({frame.tobytes() for frame in frames}) > 5, 'Native recording did not animate'
+    frames[0].save(ROOT / 'native-playing.gif', save_all=True, append_images=frames[1:],
+                   duration=durations, loop=0, disposal=2)
+    for name in ('silent', 'bass', 'treble'):
+        Image.open(ROOT / f'{name}.png').crop(box).save(ROOT / f'native-{name}.png')
+    player.wait(timeout=10)
+    (ROOT / 'native-preview.json').write_text(json.dumps({
+        'source': 'Actual isolated Waybar/CAVA pixels; synthetic output-monitor audio, not host audio',
+        'frames': len(frames), 'duration_ms': sum(durations), 'icon_size': [box[2] - box[0], 30],
+    }, indent=2) + '\n')
+
+
 def main(args):
     assert str(ROOT) == os.environ.get('HOME', '').removesuffix('/home'), 'Use private-x11-run'
     env = os.environ.copy()
@@ -191,6 +230,8 @@ def main(args):
         strip = image.crop((image.width - 180, 0, image.width, 30))
         overview.paste(strip.resize((540, 90), Image.Resampling.NEAREST), (0, index * 90))
     overview.save(ROOT / 'actual-render-3x.png')
+    if args.preview:
+        record_preview(env, bass)
     print(json.dumps(result), flush=True)
 
 
@@ -199,6 +240,7 @@ if __name__ == '__main__':
     parser.add_argument('--config', required=True)
     parser.add_argument('--style', required=True)
     parser.add_argument('--fonts', required=True)
+    parser.add_argument('--preview', action='store_true', help='Also record native icon frames for the browser preview')
     args = parser.parse_args()
     try:
         main(args)
