@@ -159,6 +159,50 @@ class ProviderTests(unittest.TestCase):
         self.assertIsNone(sample.attention)
         self.assertNotIn(secret, json.dumps(a.render({"slack": sample}, 10)))
 
+    def slack_item_probe(self, app_id, text, copies=1):
+        queried = []
+        def properties(service, path, interface, prop, deadline=None):
+            queried.append(prop)
+            if prop == "RegisteredStatusNotifierItems":
+                return [f":1.{n}/StatusNotifierItem" for n in range(2, 2 + copies)]
+            if prop == "Id":
+                return app_id
+            if prop == "ToolTip":
+                return ["slack", [], "", text]
+            self.fail("Unexpected property query")
+        with patch.object(a, "bus_property", side_effect=properties), patch.object(a, "sender_pid", return_value=os.getpid()):
+            result = a.probe_slack([{"class": "slack", "pid": os.getpid()}], 10)
+        return result, queried
+
+    def test_slack_native_ids_are_bounded_and_exact(self):
+        for app_id in ("slack", "Slack", "slack-client", "Slack_status_icon_1", "Slack_status_icon_42"):
+            with self.subTest(app_id=app_id):
+                result, queried = self.slack_item_probe(app_id, "No unread messages")
+                self.assertEqual(result.count, 0)
+                self.assertIs(result.attention, False)
+                self.assertIn("ToolTip", queried)
+                self.assertEqual(result.owner, a.process_identity(os.getpid()))
+        for app_id in (None, 1, "", "Other_status_icon_1", "Slack_status_icon_0",
+                       "Slack_status_icon_01", "Slack_status_icon_-1", "Slack_status_icon_١",
+                       "Slack_status_icon_1234567890", "Slack_status_icon_1_extra",
+                       "prefixSlack_status_icon_1", "Slack_status_icon_1\n"):
+            with self.subTest(app_id=app_id):
+                result, queried = self.slack_item_probe(app_id, "No unread messages")
+                self.assertIsNone(result.attention)
+                self.assertNotIn("ToolTip", queried)
+
+    def test_slack_native_id_preserves_badge_semantics(self):
+        for text, count, attention in (("You have 3 notifications", 3, True),
+                                       ("You have unread messages", None, True),
+                                       ("No unread messages", 0, False),
+                                       ("Unrecognized tooltip", None, None)):
+            with self.subTest(text=text):
+                result, _ = self.slack_item_probe("Slack_status_icon_1", text)
+                self.assertEqual(result.count, count)
+                self.assertIs(result.attention, attention)
+        result, _ = self.slack_item_probe("Slack_status_icon_1", "No unread messages", copies=2)
+        self.assertIsNone(result.attention)  # Ambiguous duplicate items stay unknown.
+
     def test_zapzap_dot_only_unmarked_not_zero(self):
         with patch.object(a, "probe_slack", return_value=a.Sample()), patch.object(a, "probe_zapzap", return_value=None):
             for title, expected in (("WhatsApp (*)", True), ("WhatsApp", None), ("Login", None)):

@@ -102,8 +102,11 @@ coordinated approval.
 ### Slack 4.49.89
 
 Probe registered StatusNotifierItems only if their D-Bus sender process matches
-a currently mapped Slack window, including PID start time. Only an exact Slack
-item ID and these known native English tooltip strings are accepted:
+a currently mapped Slack window, including PID start time. Accepted IDs are
+`slack`, `slack-client` (case-insensitive legacy aliases), and the observed native
+`Slack_status_icon_N` with an exact, positive 1–9-digit ASCII suffix. The PID
+check still happens before reading item properties; ID alone does not establish
+ownership. These known native English tooltip strings are accepted:
 
 - `No unread messages` → clear;
 - `You have unread messages` → dot;
@@ -111,9 +114,11 @@ item ID and these known native English tooltip strings are accepted:
 
 Unknown tooltips/localizations are discarded, not printed. No menu invocation,
 app setting change, hidden API, profile/cookie access or debug connection. An
-absent tray item (the observed baseline) stays unknown. This fallback is not a
-claim that Electron always exports a usable tooltip. Slack extraction remains
-unproven until a real supported signal is observed or another adapter is agreed.
+absent tray item stays unknown. A coordinated restart restored the native item
+in this session, exposing `Slack_status_icon_1` and a recognized explicit clear
+badge. This proves the native read path, not every future Electron version or
+unread transition. Duplicate recognized items remain unknown rather than being
+double-counted. No Slack bundle patch, credentials or app setting changes.
 
 ### Teams for Linux 2.22.0
 
@@ -137,7 +142,7 @@ No broadcast observed means unknown—not a fabricated initial zero.
   transitions and real Qt D-Bus transport are tested, not real WhatsApp activity).
 - Reading WhatsApp on a phone clears ZapZap's badge, and how promptly.
 - Whether WhatsApp's title count counts messages, conversations or filtered items.
-- A useful exported Slack badge when its tray integration is absent.
+- Recovery of Slack badges if its native tray registration disappears again.
 - Robust production initial state, disconnected/login detection and freshness.
 
 Any live arrival/read checks need coordinated approval. Do not send messages,

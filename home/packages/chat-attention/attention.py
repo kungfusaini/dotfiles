@@ -162,7 +162,10 @@ def probe_slack(clients, now, deadline=None):
             if identity not in current:
                 continue
             app_id = bus_property(service, path, "org.kde.StatusNotifierItem", "Id", deadline)
-            if not isinstance(app_id, str) or app_id.lower() not in ("slack", "slack-client"):
+            if not isinstance(app_id, str):
+                continue
+            if (app_id.lower() not in ("slack", "slack-client")
+                    and not re.fullmatch(r"Slack_status_icon_[1-9][0-9]{0,8}", app_id)):
                 continue
             tip = bus_property(service, path, "org.kde.StatusNotifierItem", "ToolTip", deadline)
             if isinstance(tip, list) and len(tip) == 4:
