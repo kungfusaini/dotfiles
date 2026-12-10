@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Media icon · motion study</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; color: #eee; background: #101216; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; }
+  .topbar { height: 34px; padding: 0 18px; display: flex; align-items: center; justify-content: space-between; background: rgba(20,22,28,.88); border-bottom: 1px solid #ffffff0a; font: 13px 'DejaVu Sans', sans-serif; }
+  .workspace { color: #00ff99; }
+  .right { display: flex; align-items: center; gap: 20px; }
+  .volume { display: flex; align-items: center; gap: 7px; }
+  svg { display: block; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+  .visualizer { width: 21px; height: 18px; display: flex; align-items: end; justify-content: space-between; padding-bottom: 1px; color: #00ff99; }
+  .visualizer i { display: block; width: 3px; height: 16px; border-radius: 1px; background: currentColor; transform-origin: bottom; animation: bounce var(--duration) ease-in-out infinite; animation-delay: var(--delay); transition: color .25s; }
+  .visualizer i:nth-child(1) { --duration: 940ms; --delay: -170ms; --low: .18; --mid: .61; --high: .8; }
+  .visualizer i:nth-child(2) { --duration: 1130ms; --delay: -670ms; --low: .3; --mid: .88; --high: .65; }
+  .visualizer i:nth-child(3) { --duration: 810ms; --delay: -310ms; --low: .22; --mid: .72; --high: 1; }
+  .visualizer i:nth-child(4) { --duration: 1270ms; --delay: -950ms; --low: .14; --mid: .95; --high: .6; }
+  .visualizer i:nth-child(5) { --duration: 1010ms; --delay: -430ms; --low: .25; --mid: .55; --high: .88; }
+  @keyframes bounce { 0%,100% { transform: scaleY(var(--low)); } 28% { transform: scaleY(var(--mid)); } 61% { transform: scaleY(var(--high)); } 82% { transform: scaleY(.36); } }
+  body[data-state="quiet"] .visualizer { color: #b5d9c9; }
+  body[data-state="quiet"] .visualizer i { height: 6px; }
+  body[data-state="paused"] .visualizer { color: #888; }
+  body[data-state="paused"] .visualizer i { animation: settle .28s ease-out forwards; }
+  @keyframes settle { from { transform: scaleY(.38); } to { transform: scaleY(.125); } }
+  body.hidden .visualizer i { animation-play-state: paused; }
+  main { max-width: 660px; margin: 0 auto; padding: 100px 28px 40px; }
+  .eyebrow { font: 11px ui-monospace, monospace; text-transform: uppercase; letter-spacing: .15em; color: #8c969f; }
+  h1 { font-size: clamp(27px, 5vw, 38px); font-weight: 500; letter-spacing: -.035em; margin: 17px 0 12px; }
+  p { line-height: 1.65; color: #a6adb6; font-size: 15px; }
+  .study { margin: 38px 0 30px; border: 1px solid #ffffff12; border-radius: 16px; background: #171a20; padding: 32px; }
+  .stage { height: 112px; display: flex; align-items: center; justify-content: center; }
+  .enlarged { transform: scale(4); }
+  .caption { text-align: center; margin: 8px 0 0; font: 11px ui-monospace, monospace; color: #929ba6; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 28px 0 0; }
+  button { border: 1px solid #ffffff20; border-radius: 8px; color: #c4cad2; background: transparent; padding: 9px 16px; font: inherit; font-size: 13px; cursor: pointer; }
+  button[aria-pressed="true"] { background: #00ff9910; border-color: #00ff995c; color: #72efba; }
+  button:hover { border-color: #ffffff60; }
+  button:focus-visible { outline: 2px solid #00ff99; outline-offset: 4px; }
+  .note { font-size: 12px; color: #808a95; margin-top: 24px; }
+  .status { font-size: 13px; min-height: 42px; }
+  @media (prefers-reduced-motion: reduce) {
+    .visualizer i { animation: none !important; transform: scaleY(var(--mid)); }
+    body[data-state="paused"] .visualizer i { transform: scaleY(.125); }
+  }
+  @media (max-width: 450px) { .topbar { padding: 0 12px; } .right { gap: 12px; } main { padding-top: 56px; } }
+</style>
+</head>
+<body data-state="playing">
+<header class="topbar" aria-label="Mock desktop bar, actual icon size">
+  <span class="workspace">music</span>
+  <span>12:30</span>
+  <div class="right">
+    <div class="visualizer" role="img" aria-label="Simulated audio playing"><i></i><i></i><i></i><i></i><i></i></div>
+    <span class="volume"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5Z M15 8a6 6 0 0 1 0 8 M18 5a10 10 0 0 1 0 14"/></svg>65%</span>
+    <span>84%</span>
+  </div>
+</header>
+<main>
+  <div class="eyebrow">Media player / icon study 01</div>
+  <h1>A little sign of life.</h1>
+  <p>Five bars beside the volume icon. Small enough to stay out of the way, moving just enough to notice.</p>
+  <div class="study">
+    <div class="stage"><div class="visualizer enlarged" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div></div>
+    <div class="caption">4× detail · actual size in the bar above</div>
+  </div>
+  <div class="controls" role="group" aria-label="Simulated playback state">
+    <button type="button" data-mode="playing" aria-pressed="true">Playing</button>
+    <button type="button" data-mode="quiet" aria-pressed="false">Quiet</button>
+    <button type="button" data-mode="paused" aria-pressed="false">Paused</button>
+  </div>
+  <p class="status" role="status">Playing · soft, independent movement. No flashing.</p>
+  <p class="note">Visual mockup only. Simulated motion, no sound, no audio capture, no connection to Spotify or your desktop. Colours match your current bar.</p>
+</main>
+<script>
+  const descriptions = {
+    playing: 'Playing · soft, independent movement. No flashing.',
+    quiet: 'Quiet · smaller movement, same footprint.',
+    paused: 'Paused · five short, still bars. The icon stays in place.'
+  };
+  document.querySelectorAll('[data-mode]').forEach(button => {
+    button.addEventListener('click', () => {
+      const state = button.dataset.mode;
+      document.body.dataset.state = state;
+      document.querySelectorAll('[data-mode]').forEach(item => item.setAttribute('aria-pressed', String(item === button)));
+      document.querySelector('.status').textContent = descriptions[state];
+      document.querySelector('[role="img"]').setAttribute('aria-label', `Simulated audio ${state}`);
+    });
+  });
+  document.addEventListener('visibilitychange', () => document.body.classList.toggle('hidden', document.hidden));
+</script>
+</body>
+</html>
