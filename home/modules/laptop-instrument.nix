@@ -35,7 +35,7 @@ let
   };
 in
 {
-  home.packages = [ ardourPipewire pkgs.vmpk guideLauncher pkgs.surge-xt pkgs.x42-plugins decentSampler ];
+  home.packages = [ ardourPipewire pkgs.vmpk guideLauncher pkgs.surge-xt pkgs.x42-plugins decentSampler pkgs.mixxx ];
 
   # Ardour also scans this standard location when its existing desktop session
   # has not inherited a new LV2_PATH. Includes x42's Instrument Tuner.
