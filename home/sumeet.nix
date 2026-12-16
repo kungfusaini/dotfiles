@@ -204,6 +204,11 @@ in
         projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
         streamId = "5c61623c-40cc-4b9b-9bf3-63ac0f657971";
         port = 16523;
+      } {
+        # Elijah: CI/CD specification and tasks only; preserve legacy records.
+        projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
+        streamId = "dfed840b-bf59-4124-9b6a-5a2688a93052";
+        port = 16524;
       }];
     };
   };
