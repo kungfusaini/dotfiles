@@ -12,8 +12,8 @@ For the Sony WF-1000XM6 only:
 - Use AAC when the paired Pro Controller (`98:B6:E9:7C:21:83`) is connected **and**
   a same-user Pegasus, supported emulator, or Steam game process is running.
   Pegasus counts as a gaming session even while browsing or waiting for a game.
-- Otherwise return to the existing LDAC playback profile. Its declarative `hq`
-  quality setting is unchanged; other Bluetooth devices are unaffected.
+- Otherwise return to the existing LDAC playback profile, using adaptive `auto`
+  bitrate; other Bluetooth devices are unaffected.
 - Steam alone, an idle connected controller without a gaming process, and unrelated
   applications do not select AAC. Process identity uses executable names or public
   Steam app IDs, not window titles or whichever workspace is active.
@@ -33,17 +33,22 @@ without resetting Bluetooth. The existing sequence then remains: open and valida
 a short mSBC capture, select LC3-SWB as the preferred call codec, then restore the
 appropriate **AAC or LDAC** playback profile. The final restore and failure-path
 restore both use the shared selector instead of unconditionally forcing LDAC.
-The existing bounded stale-SCO recovery is unchanged; that recovery can reset the
-whole Bluetooth adapter, so it can briefly affect connected controllers too.
+Failure is reported without automatically resetting the Bluetooth adapter or
+restarting PipeWire/WirePlumber. Recovery must not interrupt unrelated controllers,
+playback or calls. A new connection permits a new setup attempt.
 
-An active recording stream takes priority over playback changes. Normal
+An active microphone recording stream takes priority over playback changes.
+Output-monitor/visualizer capture is excluded, including exported streams without
+a state field; those previously blocked priming indefinitely. Normal
 reconciliation never pulls an existing HFP/headset profile back into A2DP;
 WirePlumber retains ownership of call autoswitch and return-to-playback. If
 priming's explicit playback restore is deferred by recording, it is retried after
 capture ends. Deferred restoration and retry limits survive temporary graph/profile
 unavailability and intervening capture/cooldown polls. A new connection serial or
 an intentional off/unknown profile cannot inherit old restoration intent. The
-laptop-mic availability/default guard is unchanged.
+laptop-mic guard repairs availability only; it no longer overrides the default.
+Input/output defaults and shared controls are documented in
+[System audio defaults](audio-output-picker.md).
 
 There is no claim that HFP/LC3-SWB simultaneous gaming has been latency-tested.
 Calls keep microphone functionality rather than being forcibly converted to AAC.

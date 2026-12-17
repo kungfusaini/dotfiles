@@ -1,4 +1,4 @@
-{ config, osConfig, micStatusWaybar, pkgs, platformProfileWaybar, ... }:
+{ audioDevicePicker, config, osConfig, micStatusWaybar, pkgs, platformProfileWaybar, ... }:
 
 let
   compactFont = pkgs.callPackage ../packages/cava-compact-font { };
@@ -12,13 +12,6 @@ let
       printf '%s\n' '{"text":"?","tooltip":"Chat attention unavailable","class":"unknown"}'
     fi
   '';
-  audioOutputPicker = pkgs.writeShellApplication {
-    name = "audio-output-picker";
-    runtimeInputs = with pkgs; [ python3 pulseaudio wofi libnotify ];
-    text = ''
-      exec python3 ${../scripts/desktop/audio-output-picker.py} "$@"
-    '';
-  };
   notificationMode = pkgs.writeShellApplication {
     name = "dnd-waybar";
     runtimeInputs = with pkgs; [ mako gnugrep procps util-linux ];
@@ -49,8 +42,9 @@ let
       cava_config = "${../config/waybar/cava.conf}";
     };
     pulseaudio = baseWaybarConfig.pulseaudio // {
-      on-click = "${audioOutputPicker}/bin/audio-output-picker";
-      tooltip-format = "{desc}\nClick to choose an audio output";
+      on-click = "${audioDevicePicker}/bin/audio-output-picker";
+      on-click-right = "${audioDevicePicker}/bin/audio-output-picker --input";
+      tooltip-format = "{desc}\nClick: system output · Right-click: system microphone";
     };
     "custom/dnd" = baseWaybarConfig."custom/dnd" // {
       exec = "${notificationMode}/bin/dnd-waybar";
@@ -58,6 +52,7 @@ let
     };
     "custom/mic-status" = baseWaybarConfig."custom/mic-status" // {
       exec = "${micStatusWaybar}/bin/mic-status-waybar";
+      on-click = "${audioDevicePicker}/bin/audio-output-picker --input";
     };
     "custom/platform-profile" = baseWaybarConfig."custom/platform-profile" // {
       exec = "${platformProfileWaybar}/bin/platform-profile-waybar";
@@ -80,7 +75,7 @@ let
         fi
 
         case "$line" in
-          *'"mute":'*|*'"softMute":'*)
+          *'"mute":'*|*'"softMute":'*|*'"default.audio.source"'*)
             # RTMIN+10 reruns only Waybar's custom/mic-status module.
             ${pkgs.procps}/bin/pkill -RTMIN+10 -x waybar 2>/dev/null || true
             ${pkgs.procps}/bin/pkill -RTMIN+10 -x .waybar-wrapped 2>/dev/null || true

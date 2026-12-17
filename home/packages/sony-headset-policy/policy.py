@@ -67,6 +67,9 @@ def snapshot(objects):
     capturing = any(
         obj.get("info", {}).get("props", {}).get("media.class") == "Stream/Input/Audio"
         and obj["info"].get("state", "running") == "running"
+        # Monitor/visualizer streams are playback capture, not microphone use.
+        # pw-dump exports can omit state, so test the explicit monitor flag.
+        and str(obj["info"]["props"].get("stream.capture.sink", False)).lower() != "true"
         for obj in objects
     )
     serial = str(info.get("props", {}).get("object.serial", card["id"]))

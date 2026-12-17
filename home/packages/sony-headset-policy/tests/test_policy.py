@@ -85,6 +85,17 @@ class DecisionTests(unittest.TestCase):
         del data[1]["info"]["state"]
         self.assertTrue(p.snapshot(data)["capturing"])
 
+    def test_monitor_exports_never_block_even_without_state(self):
+        for value in [True, "true"]:
+            for state in [None, "running", "idle"]:
+                data = graph()
+                info = {"props": {"media.class": "Stream/Input/Audio", "stream.capture.sink": value}}
+                if state:
+                    info["state"] = state
+                data.append({"id": 11, "info": info})
+                self.assertFalse(p.snapshot(data)["capturing"])
+                self.assertEqual(p.decide(p.snapshot(data), True)["target"], 2)
+
     def test_idle_capture_and_audio_playback_do_not_block(self):
         data = graph(capture=True)
         data[1]["info"]["state"] = "idle"

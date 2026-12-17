@@ -67,7 +67,7 @@ notify-send() { printf '%s\n' "$*"; return 1; }
 sleep() { exit 0; }
 '''
         for status, expected in [(0, "Headphones ready"), (1, "Headphone setup failed"),
-                                 (2, None), (3, None)]:
+                                 (2, "Headphone setup failed"), (3, None)]:
             with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(
                     ["bash", "-e", "-c", functions + mocks +
@@ -83,7 +83,7 @@ sleep() { exit 0; }
                     (Path(directory) / "sony-headset-prime/current-connection-primed").exists(),
                     status == 0)
 
-    def test_one_coordinator_and_existing_mic_policies_preserved(self):
+    def test_one_coordinator_without_global_recovery_or_default_overrides(self):
         source = (ROOT / "home/scripts/microphone/sony-headset-prime").read_text()
         module = (ROOT / "home/modules/microphone.nix").read_text()
         audio = (ROOT / "hosts/kirax1/modules/desktop/audio.nix").read_text()
@@ -91,6 +91,12 @@ sleep() { exit 0; }
         self.assertIn('if [[ -e "$primed_marker" ]]; then\n      sony-headset-playback', source)
         self.assertIn("sonyPlaybackPolicy", module)
         self.assertIn("mic-source-disconnect-guard", module)
+        self.assertNotIn('wpctl set-default', module)
+        self.assertNotIn('bluetoothctl power', source)
+        self.assertNotIn('systemctl --user restart', source)
+        self.assertNotIn('recover_controller', source)
+        self.assertIn('"node.stream.restore-target" = false;', audio)
+        self.assertIn('"linking.follow-default-target" = true;', audio)
         self.assertIn('"bluetooth.autoswitch-to-headset-profile" = true;', audio)
         self.assertIn('"bluez5.a2dp.ldac.quality" = "auto";', audio)
         self.assertNotIn('"bluez5.a2dp.ldac.quality" = "hq";', audio)

@@ -2,12 +2,20 @@
 
 let
   sonyPlaybackPolicy = pkgs.callPackage ../packages/sony-headset-policy { };
+  audioDevicePicker = pkgs.writeShellApplication {
+    name = "audio-output-picker";
+    runtimeInputs = with pkgs; [ python3 pulseaudio wofi libnotify ];
+    text = ''
+      exec python3 ${../scripts/desktop/audio-output-picker.py} "$@"
+    '';
+  };
 
   # One press toggles mute after a 400 ms double-press window. A second press
   # within that window cancels the mute toggle and switches microphone source.
   micMuteButton = pkgs.writeShellApplication {
     name = "mic-mute-button";
     runtimeInputs = with pkgs; [
+      audioDevicePicker
       coreutils
       gawk
       procps
@@ -51,8 +59,8 @@ let
   # Keep the laptop microphone available even when HDMI/DP monitor audio or
   # Bluetooth headset profile changes make WirePlumber re-evaluate profiles.
   # If the internal card gets left on "off", the built-in mic node disappears;
-  # revive the HiFi profile proactively without stealing the default mic while a
-  # Bluetooth mic is intentionally selected.
+  # revive the HiFi profile proactively. Default selection and hotplug fallback
+  # belong to WirePlumber, never to this guard.
   micDisconnectGuard = pkgs.writeShellScript "mic-source-disconnect-guard" ''
     set -u
 
@@ -80,11 +88,6 @@ let
       fi
     }
 
-    bluetooth_mic_present() {
-      ${pkgs.wireplumber}/bin/wpctl status --name 2>/dev/null |
-        ${pkgs.gnugrep}/bin/grep -q 'bluez_input\.'
-    }
-
     signal_waybar() {
       # Match both native Waybar and Nixpkgs' wrapped executable.
       ${pkgs.procps}/bin/pkill -RTMIN+10 -x waybar 2>/dev/null || true
@@ -110,25 +113,31 @@ let
       done
     }
 
-    select_laptop_mic_if_no_bluetooth() {
-      local id
-      bluetooth_mic_present && return 0
-      ensure_laptop_mic_available
-      id=$(laptop_source_id) || return 0
-      ${pkgs.wireplumber}/bin/wpctl set-default "$id" || return 0
-      signal_waybar
-    }
-
     while true; do
       ensure_laptop_mic_available
-      select_laptop_mic_if_no_bluetooth
       sleep 2
     done
   '';
 in
 {
   _module.args = {
-    inherit micMuteButton micStatusWaybar;
+    inherit audioDevicePicker micMuteButton micStatusWaybar;
+  };
+
+  home.packages = [ audioDevicePicker ];
+  xdg.desktopEntries = {
+    system-sound-output = {
+      name = "System sound output";
+      exec = "${audioDevicePicker}/bin/audio-output-picker";
+      icon = "audio-speakers";
+      categories = [ "Settings" "AudioVideo" ];
+    };
+    system-microphone = {
+      name = "System microphone";
+      exec = "${audioDevicePicker}/bin/audio-output-picker --input";
+      icon = "audio-input-microphone";
+      categories = [ "Settings" "AudioVideo" ];
+    };
   };
 
   systemd.user.services = {

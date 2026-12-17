@@ -110,31 +110,16 @@ prime_failure() {
   restore_playback "$card_id"
 
   if controller_rejected_sco_since "$started"; then
-    log 'Intel controller rejected the SCO connection; reset required'
+    log 'Intel controller rejected the SCO connection; manual recovery may be needed'
     return 2
   fi
-  # BlueZ/AVDTP failures do not always produce a kernel SCO warning. If the
-  # device still claims to be connected but priming failed, the transport is
-  # unusable and needs the same bounded controller recovery.
+  # Distinguish transport failures for diagnostics only. Never power-cycle
+  # the shared adapter or restart all audio automatically.
   if is_connected; then
-    log 'Bluetooth transport failed while connected; reset required'
+    log 'Bluetooth setup failed while connected; manual recovery may be needed'
     return 2
   fi
   return 1
-}
-
-recover_controller() {
-  log 'recovering Bluetooth controller and PipeWire after stale SCO state'
-  bluetoothctl disconnect "$sony_mac" >/dev/null 2>&1 || true
-  sleep 1
-  bluetoothctl power off >/dev/null 2>&1 || true
-  sleep 2
-  bluetoothctl power on >/dev/null 2>&1 || true
-  sleep 2
-  systemctl --user restart pipewire pipewire-pulse wireplumber
-  sleep 3
-  bluetoothctl connect "$sony_mac" >/dev/null 2>&1 || true
-  sleep 3
 }
 
 prime_connection() {
@@ -243,7 +228,6 @@ primed_marker="$state_dir/current-connection-primed"
 mkdir -p "$state_dir"
 
 connection_seen=0
-recovery_attempts=0
 while true; do
   if is_connected; then
     if [[ "$connection_seen" -eq 0 ]]; then
@@ -256,16 +240,12 @@ while true; do
         if [[ "$prime_rc" -eq 0 ]]; then
           : > "$primed_marker"
           connection_seen=1
-          recovery_attempts=0
           notify_setup normal 'Headphones ready' 'Sony headset setup is complete.'
         elif [[ "$prime_rc" -eq 3 ]]; then
-          # Retry registration after the graph/capture settles, without reset.
+          # A real recording may last an entire call. Retry conservatively,
+          # without interrupting it or escalating to a shared-adapter reset.
           connection_seen=0
-        elif [[ "$prime_rc" -eq 2 && "$recovery_attempts" -lt 2 ]]; then
-          recovery_attempts=$((recovery_attempts + 1))
-          rm -f "$primed_marker"
-          recover_controller
-          connection_seen=0
+          sleep 10
         else
           log "priming failed with status ${prime_rc}; waiting for the next connection"
           notify_setup normal 'Headphone setup failed' 'Sony headset setup could not finish. Try reconnecting your headphones.'
@@ -284,7 +264,6 @@ while true; do
       log 'connection state cleared'
     fi
     connection_seen=0
-    recovery_attempts=0
   fi
   sleep 1
 done

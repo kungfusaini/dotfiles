@@ -27,7 +27,7 @@ class PickerTests(unittest.TestCase):
     def test_friendly_laptop_labels(self):
         prefix = "alsa_output.pci-0000_00_1f.3-platform-sof_sdw.HiFi__"
         self.assertEqual(picker.label(sink(1, prefix + "Speaker__sink")), "Laptop speakers")
-        self.assertEqual(picker.label(sink(2, prefix + "Headphones__sink")), "3.5 mm speakers / headphones")
+        self.assertEqual(picker.label(sink(2, prefix + "Headphones__sink")), "3.5 mm speakers / headphones (manual)")
 
     @patch.object(picker, "pactl")
     @patch.object(picker, "audio_list")
@@ -64,6 +64,42 @@ class PickerTests(unittest.TestCase):
         command.return_value.returncode = 1
         with self.assertRaisesRegex(RuntimeError, "could not be moved"):
             picker.switch_output("target")
+
+    def test_input_choices_exclude_monitor_sources(self):
+        mic = sink(1, "mic")
+        monitor = {**sink(2, "output.monitor"), "monitor_of_sink": 4}
+        renamed_monitor = {**sink(3, "renamed"), "monitor_source": "output"}
+        self.assertEqual(set(picker.choices([mic, monitor, renamed_monitor], "mic", True).values()), {"mic"})
+
+    @patch.object(picker, "pactl")
+    @patch.object(picker, "audio_list")
+    def test_input_moves_calls_not_system_audio_capture(self, listing, command):
+        listing.side_effect = [[sink(2, "microphone"), {**sink(4, "renamed"), "monitor_source": "speaker"}], [
+            {"index": 10, "source": 1},
+            {"index": 13, "source": 4},
+            {"index": 11, "source": 3, "properties": {"stream.capture.sink": "true"}},
+            {"index": 12, "source": 2}]]
+        command.return_value.returncode = 0
+        picker.switch_device("microphone", True)
+        self.assertEqual(command.call_args_list, [
+            unittest.mock.call("set-default-source", "microphone"),
+            unittest.mock.call("move-source-output", "10", "microphone", check=False)])
+
+    @patch.object(picker, "pactl")
+    @patch.object(picker, "audio_list", return_value=[sink(1, "output.monitor")])
+    def test_monitor_cannot_be_selected_as_microphone(self, listing, command):
+        with self.assertRaises(RuntimeError):
+            picker.switch_device("output.monitor", True)
+        command.assert_not_called()
+
+    @patch.object(picker, "switch_device")
+    @patch.object(picker, "pactl")
+    @patch.object(picker, "audio_list", return_value=[sink(1, "a"), sink(2, "b")])
+    def test_input_cycle_uses_shared_selector(self, listing, command, switch):
+        command.return_value.stdout = "a\n"
+        with patch.object(sys, "argv", ["picker", "--input", "--cycle"]):
+            picker.main()
+        switch.assert_called_once_with("b", True)
 
     @patch.object(picker.subprocess, "run")
     @patch.object(picker, "switch_output")

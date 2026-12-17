@@ -25,6 +25,28 @@ in
     alsa.support32Bit = true;
     pulse.enable = true;
 
+    # One system input/output default, not remembered per-app hardware targets.
+    # These are the setting names in the pinned WirePlumber 0.5.14 package.
+    wireplumber.extraConfig."20-system-defaults" = {
+      "wireplumber.settings" = {
+        "linking.allow-moving-streams" = true;
+        "linking.follow-default-target" = true;
+        "node.stream.restore-target" = false;
+      };
+      "monitor.alsa.rules" = [
+        {
+          matches = [ { "node.name" = "~alsa_output.*HiFi__Headphones__sink"; } ];
+          # Sensing is broken: keep the jack selectable, but below speakers
+          # and HDMI for automatic fallback. Explicit selection still wins.
+          actions.update-props."priority.session" = 100;
+        }
+        {
+          matches = [ { "node.name" = "~alsa_output.*HiFi__Speaker__sink"; } ];
+          actions.update-props."priority.session" = 1000;
+        }
+      ];
+    };
+
     # Use high-quality A2DP for normal playback, automatically switch to the
     # negotiated HFP headset codec while the Bluetooth mic is in use, and
     # restore A2DP when the recording stream closes.

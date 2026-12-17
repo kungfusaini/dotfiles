@@ -93,7 +93,9 @@ switch_source() {
     return 0
   fi
 
-  if ! wpctl set-default "$target_id"; then
+  # Use the same central selector as the menus: change future default AND
+  # migrate existing call streams. wpctl set-default alone misses pinned apps.
+  if ! audio-output-picker --input --select "$target_name"; then
     flash_unavailable
     return 0
   fi
