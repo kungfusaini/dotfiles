@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 
 let
   sonyPlaybackPolicy = pkgs.callPackage ../packages/sony-headset-policy { };
@@ -123,6 +123,16 @@ in
   _module.args = {
     inherit audioDevicePicker micMuteButton micStatusWaybar;
   };
+
+  # Blueman's existing AutoConnect plugin retries this paired device every
+  # 60 seconds (and on startup/adapter power-on), skipping it once connected.
+  # The zero UUID requests normal audio/input profiles, not a forced codec.
+  dconf.settings."org/blueman/plugins/autoconnect".services = [
+    (lib.hm.gvariant.mkTuple [
+      "58:18:62:B5:3F:E4"
+      "00000000-0000-0000-0000-000000000000"
+    ])
+  ];
 
   home.packages = [ audioDevicePicker ];
   xdg.desktopEntries = {

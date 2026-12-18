@@ -47,6 +47,20 @@ the whole Bluetooth adapter or restarts all audio. Failed setup reports failure
 and waits for a new connection; genuine recording defers setup with backoff.
 See [Sony policy](sony-headset-gaming-audio.md).
 
+## Automatic Sony connection
+
+Home Manager configures Blueman's built-in AutoConnect list for the paired Sony
+only. The already-running applet loads this setting without a new reconnect
+daemon. It attempts normal audio/input connection at applet startup, adapter
+power-on and every 60 seconds; already-connected devices are skipped. Taking the
+earbuds out of their case can therefore take up to the next retry, plus Bluetooth
+connection time. Pairing/trust alone did not configure these retries.
+
+It does not force a codec, change routing defaults, reset the adapter, or guarantee
+connection when the earbuds are unavailable or refuse it. Failed attempts still
+use some radio activity; battery impact has not been measured. Retry behavior is
+from [Blueman's AutoConnect implementation](https://github.com/blueman-project/blueman/blob/2.4.6/blueman/plugins/applet/AutoConnect.py).
+
 ## Verification and remaining acceptance
 
 - Unit tests: `python3 -m unittest discover -s tests -p 'test_audio_output_picker.py' -v`.
