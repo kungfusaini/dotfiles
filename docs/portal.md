@@ -18,20 +18,44 @@ write must be retried and its destination checked; it is not queued for later.
 
 ## Android connection
 
-Install [Material Files](https://github.com/zhanghai/MaterialFiles) from its linked
-Play Store/F-Droid listing. Add **SFTP server**, not FTP, SMB or WebDAV:
+The phone is configured with **[Total Commander](https://play.google.com/store/apps/details?id=com.ghisler.android.TotalCommander)**
+plus its free **[SFTP plugin](https://play.google.com/store/apps/details?id=com.ghisler.tcplugins.SFTP)**,
+installed from Google Play (verified versions 3.62 / 2.94).
 
-- Name: Portal
-- Host: `u733744-sub2.your-storagebox.de`
-- Port: `23`
+- Browse: open Total Commander and tap **Portal** in its home folder.
+- Upload from another app: **Share → Total Commander**, select Portal and confirm
+  the filename with **OK**. It may offer to reconnect to the last Portal location.
+- Download/open: open a file in Portal, or long-press and choose
+  **Download+Open/Edit (content://url)**. Local copies can remain on the phone.
+
+Recovery configuration for a replacement phone:
+
+- Connection name: Portal
+- Server name/port/directory: `u733744-sub2.your-storagebox.de:23/home/files`
 - Username: `u733744-sub2`
-- Password: obtain through the private credential handoff, never chat or Git
-- Directory: `/home/files`
-- Server ED25519 fingerprint: `SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM`
+- Password: provision from encrypted SOPS through a private flow, never chat or Git
+- SCP (Upload/Download): **off**, to use SFTP for transfers too
+- Protect with master pass: **off**, per the saved-credential/no-extra-unlock workflow
+- Bookmark: `///SFTP/Portal/home/files`, with **Show in home folder** enabled
 
-Compare the full fingerprint before accepting a first connection. Stop if it
-changes unexpectedly. Save the connection and use it to copy/upload files;
-Android app/share-sheet behavior must be confirmed on the actual phone.
+On first connection the plugin prompts for the server's identity. Its displayed
+ED25519 fingerprint was matched in full to Hetzner's published value:
+`12:cd:bd:c7:de:76:91:34:1c:24:31:24:55:40:ab:87` (MD5 display).
+The same host key's SHA256 fingerprint is
+`SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM`.
+Do not compare different fingerprint formats as strings or silently accept an
+unexpected change. The verified identity and password persist across app restarts.
+Saved credentials rely on the app/Android's protection, not an additional master
+password or device-bound access rule. Keep the phone locked and updated.
+
+No broad **All files access** permission was granted or needed for the verified
+share-to-Portal and download/open workflows. A share grants access to that file,
+not the entire phone. No unrelated phone files were opened.
+
+**Do not substitute Material Files v1.7.5 for SFTP:** its tagged
+[client source](https://github.com/zhanghai/MaterialFiles/blob/v1.7.5/app/src/main/java/me/zhanghai/android/files/provider/sftp/client/Client.kt)
+uses `PromiscuousVerifier`, accepting host keys without verification. The earlier
+recommendation was withdrawn before installing it or giving it credentials.
 
 ## Security and limits
 
@@ -95,10 +119,21 @@ files, including permissions and symlink containment. Private provisioning
 receipts and a real cross-account SFTP/SSHFS probe (including interrupted
 transport, backing-directory write refusal, and host-key mismatch rejection)
 are under `~/.cache/portal-setup-20261223`; no credentials are in those receipts.
-Actual phone operation is a separate manual acceptance step.
+Actual Motorola/Android 15 operation was verified through the user's paired wireless
+ADB connection: a fresh MediaStore file was shared through Total Commander to
+Portal and matched on the laptop by SHA256. A laptop update was then downloaded
+by the Android SFTP plugin and matched by SHA256 in the app's own transfer cache.
+Only those checksum-verified test payloads were removed from cloud, phone Downloads
+and the app cache. Restarting both apps and opening the Portal bookmark reconnected
+without another password or host-key prompt. No root access or broad storage
+permission was used. Phone evidence is in `phone-transfer-fixture.json` beside the
+other private receipts. Wireless debugging remains under the user's control;
+turn it off when not needed. No permanent ADB endpoint is required by Portal.
 
 ## Primary references
 
 - [Hetzner Storage Box access, subaccount scope, host keys and limitations](https://docs.hetzner.com/storage/storage-box/general/)
 - [SSHFS mount behavior](https://man.archlinux.org/man/sshfs.1)
-- [Material Files](https://github.com/zhanghai/MaterialFiles)
+- [Total Commander Android](https://www.ghisler.com/android.htm)
+- [Total Commander SFTP plugin](https://www.ghisler.com/androidplugins/googleplay/)
+- [Total Commander privacy policy](https://www.ghisler.com/totalcmd_privacy_policy.htm)
