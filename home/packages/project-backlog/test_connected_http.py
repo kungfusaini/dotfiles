@@ -54,6 +54,10 @@ class NativeConnectedTests(unittest.TestCase):
             subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'create', name + ' work', '--plain'], cwd=store, env=child_env, check=True, capture_output=True, timeout=15)
             subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'doc', 'create', name + ' documentation', '--plain'], cwd=store, env=child_env, check=True, capture_output=True, timeout=15)
         subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'doc', 'update', 'doc-1', '--content', f'# Project goal\nSupports http://127.0.0.1:{ports[1]}/tasks/TASK-1/alpha-work'], cwd=stores[project], env={**env, 'BACKLOG_CWD': str(stores[project])}, check=True, capture_output=True)
+        subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'doc', 'update', 'doc-1', '--content', '# Readable heading\n<!-- SECTION:DESCRIPTION:BEGIN -->\n**Formatted detail**\n\n**Attribute probe**<!--rehype:style=background-image:url(https://tracker.invalid/style)-->\n<!-- SECTION:DESCRIPTION:END -->\n<img src="https://tracker.invalid/html">\n![Hidden image](https://tracker.invalid/pixel)\n[Same owner](/documentation/doc-1)\n[Missing task](/tasks/TASK-99)\n[Evidence](./evidence.md)' ], cwd=stores[alpha], env={**env, 'BACKLOG_CWD':str(stores[alpha])}, check=True, capture_output=True)
+        subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'doc', 'update', 'doc-1', '--content', '# Heading only\nPlain content.'], cwd=stores[beta], env={**env, 'BACKLOG_CWD':str(stores[beta])}, check=True, capture_output=True)
+        beta_config = stores[beta] / 'backlog/config.yml'
+        beta_config.write_text(beta_config.read_text().replace('labels: []', 'labels: [review-label]'))
         # Explicit owner-open may start a server, but no real user service/window is touched.
         fakebin = root / 'bin'; fakebin.mkdir()
         (fakebin / 'systemctl').write_text('#!/bin/sh\nexit 0\n'); (fakebin / 'systemctl').chmod(0o755)
@@ -66,6 +70,7 @@ class NativeConnectedTests(unittest.TestCase):
         server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', project], env=env, stdout=server_log, stderr=server_log)
         foreign_server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', foreign], env=env, stdout=server_log, stderr=server_log)
         alpha_server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', alpha], env=env, stdout=server_log, stderr=server_log)
+        beta_server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', beta], env=env, stdout=server_log, stderr=server_log)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def request(path, body=None, headers=None):
             req = urllib.request.Request(url + path, data=json.dumps(body).encode() if body is not None else None, headers={'Content-Type': 'application/json', **(headers or {})})
@@ -111,6 +116,77 @@ class NativeConnectedTests(unittest.TestCase):
                     subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'create', f'Long board item {n}', '--plain'], cwd=stores[project], env={**env, 'BACKLOG_CWD': str(stores[project])}, check=True, capture_output=True)
                 browser('open', url + '/connected'); browser_open = True
                 code = f'''async page => {{
+                  const remoteRequests = [];
+                  await page.route('https://tracker.invalid/**', route => {{remoteRequests.push(route.request().url()); return route.fulfill({{status:204}});}});
+                  await page.getByRole('heading', {{name:'The big picture',exact:true}}).waitFor();
+                  await page.getByRole('region', {{name:'Task overview',exact:true}}).waitFor();
+                  if (await page.getByRole('textbox', {{name:'Search project',exact:true}}).count()) throw Error('local search leaked into dashboard');
+                  await page.screenshot({{path:'{root}/dashboard-desktop.png'}});
+                  await page.setViewportSize({{width:390,height:844}});
+                  const preview = page.getByRole('region', {{name:'Project board',exact:true}}).getByRole('button', {{name:/TASK-/}}).first();
+                  const previewBox = await preview.boundingBox();
+                  if (!previewBox || previewBox.y >= 844) throw Error('mobile dashboard puts all tasks below first screen');
+                  if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw Error('mobile dashboard overflows horizontally');
+                  await page.screenshot({{path:'{root}/dashboard-mobile.png'}});
+                  await preview.click();
+                  await page.getByRole('button', {{name:'Close record',exact:true}}).click();
+                  await page.goto('{url}/connected?scope={beta}&tab=documents');
+                  await page.getByRole('button', {{name:'Beta / doc-1: Beta documentation',exact:true}}).click();
+                  const mobileDetail = page.getByRole('dialog', {{name:'Selected record',exact:true}});
+                  await mobileDetail.getByRole('heading', {{name:'Heading only',exact:true}}).waitFor();
+                  const mobileClose = mobileDetail.getByRole('button', {{name:'Close record',exact:true}});
+                  const mobileEdit = mobileDetail.getByRole('button', {{name:'Open in owning editor',exact:true}});
+                  await mobileEdit.focus(); await mobileEdit.press('Tab');
+                  if (!await mobileClose.evaluate(el => el === document.activeElement)) throw Error('mobile forward focus escaped');
+                  await mobileClose.press('Shift+Tab');
+                  if (!await mobileEdit.evaluate(el => el === document.activeElement)) throw Error('mobile backward focus reached hidden anchor');
+                  await mobileEdit.click();
+                  const mobileFrame = page.frameLocator('iframe');
+                  await mobileFrame.getByRole('button', {{name:'Edit',exact:true}}).waitFor();
+                  const lastFrameControl = mobileFrame.locator('button:visible:enabled:not([tabindex="-1"]), a[href]:visible:not([tabindex="-1"]), input:visible:enabled:not([tabindex="-1"]), select:visible:enabled:not([tabindex="-1"]), textarea:visible:enabled:not([tabindex="-1"])').last();
+                  await lastFrameControl.focus(); await lastFrameControl.press('Tab');
+                  await page.waitForFunction(el => el === document.activeElement, await mobileClose.elementHandle());
+                  await mobileClose.press('Shift+Tab');
+                  const nativeFrame = page.frames().find(frame => frame.url().startsWith('http://127.0.0.1:{ports[2]}/'));
+                  if (!nativeFrame) throw Error('missing native mobile editor');
+                  await nativeFrame.waitForFunction(el => el === document.activeElement, await lastFrameControl.elementHandle());
+                  const ownerUrl = nativeFrame.url();
+                  await nativeFrame.evaluate(() => {{for (const href of ['/connected','/board']) {{const link = document.createElement('a'); link.href=href; document.body.append(link); link.click(); link.remove();}}}});
+                  if (nativeFrame.url() !== ownerUrl) throw Error('embedded editor navigation escaped controlled record');
+                  if (await mobileFrame.getByRole('link', {{name:'Dashboard',exact:true}}).isVisible()) throw Error('embedded editor exposes a second dashboard navigation');
+                  await lastFrameControl.press('Escape');
+                  await mobileDetail.waitFor({{state:'hidden'}});
+                  await page.getByRole('button', {{name:'Tasks',exact:true}}).click();
+                  await page.getByRole('button', {{name:'Beta / TASK-1: Beta work',exact:true}}).click();
+                  await page.getByRole('button', {{name:'Open in owning editor',exact:true}}).click();
+                  const taskFrame = page.frameLocator('iframe');
+                  await taskFrame.getByRole('button', {{name:'Edit',exact:true}}).click();
+                  await taskFrame.getByRole('textbox', {{name:'Title',exact:true}}).fill('Unsaved mobile task title');
+                  const labels = taskFrame.getByRole('combobox', {{name:'Labels',exact:true}});
+                  await labels.fill('review');
+                  await labels.and(taskFrame.locator('[aria-expanded="true"]')).waitFor();
+                  await labels.press('Escape');
+                  await labels.and(taskFrame.locator('[aria-expanded="false"]')).waitFor();
+                  if (await taskFrame.getByRole('textbox', {{name:'Title',exact:true}}).inputValue() !== 'Unsaved mobile task title') throw Error('combobox Escape discarded unsaved edits');
+                  await page.getByRole('dialog', {{name:'Selected record',exact:true}}).waitFor();
+                  const taskNativeFrame = page.frames().find(frame => frame.url().startsWith('http://127.0.0.1:{ports[2]}/'));
+                  await taskNativeFrame.evaluate(() => {{const modal=document.createElement('div'); modal.setAttribute('role','dialog'); modal.setAttribute('aria-modal','true'); modal.setAttribute('aria-label','Fixture modal'); modal.id='fixture-modal'; modal.innerHTML='<input aria-label="Modal field">'; document.body.append(modal);}});
+                  await taskFrame.getByRole('textbox', {{name:'Modal field',exact:true}}).press('Escape');
+                  if (await taskFrame.getByRole('textbox', {{name:'Title',exact:true}}).inputValue() !== 'Unsaved mobile task title') throw Error('inner modal Escape discarded unsaved edits');
+                  await taskNativeFrame.evaluate(() => document.getElementById('fixture-modal').remove());
+                  await taskNativeFrame.evaluate(() => {{window.__originalConfirm=window.confirm; window.__confirmCalls=0; window.confirm=() => {{window.__confirmCalls++; return false;}};}});
+                  await taskFrame.getByRole('button', {{name:'Close task',exact:true}}).click();
+                  if (await taskFrame.getByRole('textbox', {{name:'Title',exact:true}}).inputValue() !== 'Unsaved mobile task title') throw Error('native close bypassed dirty-task confirmation');
+                  if (await taskNativeFrame.evaluate(() => window.__confirmCalls) !== 1) throw Error('dirty native close did not ask for confirmation');
+                  await taskNativeFrame.evaluate(() => {{window.confirm=() => true;}});
+                  await taskFrame.getByRole('button', {{name:'Cancel',exact:true}}).click();
+                  await taskFrame.getByRole('button', {{name:'Edit',exact:true}}).waitFor();
+                  await taskNativeFrame.evaluate(() => {{window.confirm=window.__originalConfirm; delete window.__originalConfirm; delete window.__confirmCalls;}});
+                  await taskFrame.getByRole('button', {{name:'Close task',exact:true}}).click();
+                  await page.locator('iframe').waitFor({{state:'detached'}});
+                  await page.getByRole('button', {{name:'Close record',exact:true}}).click();
+                  await page.setViewportSize({{width:1280,height:720}});
+                  await page.goto('{url}/connected?tab=tasks');
                   await page.getByRole('combobox', {{name:'Scope',exact:true}}).selectOption('everything');
                   await page.getByText('Second project / Project: Backlog is not enabled for this owner', {{exact:true}}).waitFor({{state:'hidden'}});
                   await page.getByRole('combobox', {{name:'Scope',exact:true}}).locator('option[value="project:{foreign}"]').waitFor({{state:'attached'}});
@@ -130,9 +206,10 @@ class NativeConnectedTests(unittest.TestCase):
                   await page.getByRole('combobox', {{name:'Scope',exact:true}}).selectOption('all');
                   await page.waitForFunction(() => !location.search.includes('view=everything'));
                   await page.getByRole('combobox', {{name:'Scope',exact:true}}).locator('option[value="project:{foreign}"]').waitFor({{state:'detached'}});
+                  await page.getByRole('button', {{name:/^Tasks \\(/}}).click();
                   if (await page.getByRole('combobox', {{name:'Status',exact:true}}).inputValue() !== 'any') throw Error('local all-status default was not restored');
-                  await page.goto('{url}/connected');
-                  await page.getByRole('heading', {{name: 'Connected work', exact: true}}).waitFor();
+                  await page.goto('{url}/connected?tab=tasks');
+                  await page.getByRole('heading', {{name: 'Tasks', exact: true}}).waitFor();
                   await page.getByRole('button', {{name: 'Alpha / TASK-1: Alpha work', exact: true}}).waitFor();
                   await page.getByRole('button', {{name: 'Beta / TASK-1: Beta work', exact: true}}).waitFor();
                   const lastCard = page.getByRole('region', {{name:'Project board',exact:true}}).getByRole('button').last();
@@ -158,6 +235,15 @@ class NativeConnectedTests(unittest.TestCase):
                   const card = page.getByRole('button', {{name: 'Alpha / doc-1: Alpha documentation', exact: true}});
                   await card.focus(); await card.press('Enter');
                   await page.getByRole('region', {{name: 'Selected record', exact: true}}).getByRole('heading', {{name: 'Alpha documentation', exact: true}}).waitFor();
+                  await page.getByRole('region', {{name:'Selected record',exact:true}}).getByRole('heading', {{name:'Readable heading',exact:true}}).waitFor();
+                  const rendered = page.getByRole('region', {{name:'Selected record',exact:true}});
+                  if ((await rendered.innerText()).includes('SECTION:DESCRIPTION')) throw Error('structural markers leaked into readable detail');
+                  if (await rendered.locator('img').count()) throw Error('private detail rendered remote images');
+                  if (await rendered.locator('[style]').count()) throw Error('Markdown injected style attributes');
+                  if (remoteRequests.length) throw Error('private detail sent tracking requests: ' + remoteRequests.join(', '));
+                  if (!(await rendered.innerText()).includes('/tasks/TASK-99') || !(await rendered.innerText()).includes('./evidence.md')) throw Error('unindexed relative destinations were lost');
+                  await rendered.getByRole('button', {{name:'Same owner',exact:true}}).click();
+                  await rendered.getByRole('heading', {{name:'Alpha documentation',exact:true}}).waitFor();
                   const viewerTitle = await page.title();
                   await page.getByRole('button', {{name: 'Open in owning editor', exact: true}}).click();
                   const frame = page.frameLocator('iframe[title="Alpha owning editor"]');
@@ -203,12 +289,28 @@ class NativeConnectedTests(unittest.TestCase):
                   await page.waitForFunction(el => el === document.activeElement, await page.getByRole('combobox', {{name:'Scope',exact:true}}).elementHandle());
                   await page.getByRole('combobox', {{name:'Scope',exact:true}}).selectOption('{alpha}');
                   await page.getByRole('textbox', {{name: 'Search connected work', exact: true}}).fill('no-such-record');
-                  if (await page.getByRole('region', {{name: 'Project documentation', exact: true}}).getByRole('button').count()) throw Error('search did not filter documents');
+                  if (await page.getByRole('region', {{name: 'Project documentation', exact: true}}).getByRole('button', {{name:/ \\/ (?:doc|decision)-/}}).count()) throw Error('search did not filter documents');
+                  await page.getByRole('region', {{name:'Project documentation',exact:true}}).getByText('No matching documents', {{exact:true}}).waitFor();
                   await page.getByRole('textbox', {{name: 'Search connected work', exact: true}}).fill('');
+                  await page.getByRole('button', {{name:/^Tasks \\(/}}).click();
+                  await page.getByRole('button', {{name:'Board',exact:true}}).click();
+                  await page.getByRole('region', {{name:'To Do column',exact:true}}).waitFor();
+                  await page.getByRole('button', {{name:'List',exact:true}}).click();
+                  await page.getByRole('textbox', {{name:'Search connected work',exact:true}}).fill('no-such-record');
+                  await page.getByRole('status').filter({{hasText:'0 matching tasks'}}).waitFor();
+                  await page.getByRole('button', {{name:'Clear filters',exact:true}}).click();
+                  await page.getByRole('button', {{name:'Projects',exact:true}}).click();
+                  await page.getByRole('region', {{name:'Projects',exact:true}}).getByRole('heading', {{name:'Fixture project',exact:true}}).waitFor();
+                  await page.getByRole('button', {{name:'Browse tasks →',exact:true}}).click();
+                  if (await page.getByRole('combobox', {{name:'Scope',exact:true}}).inputValue() !== 'all') throw Error('project card lost its scope navigation');
+                  await page.getByRole('button', {{name:'Projects',exact:true}}).click();
+                  await page.getByText('Browse streams', {{exact:true}}).click();
+                  await page.getByRole('region', {{name:'Projects',exact:true}}).getByRole('button', {{name:'Beta',exact:true}}).click();
+                  if (await page.getByRole('combobox', {{name:'Scope',exact:true}}).inputValue() !== '{beta}') throw Error('stream card lost its scope navigation');
                   await page.screenshot({{path: '{root}/connected-view.png', fullPage: true}});
                   return {{projectBoard: true, streamFilter: true, parentContext: true, documents: true, keyboard: true, search: true, embeddedOwnerEdit: true, viewerIdentityRetained: true, detailRevealAndReturn: true, staleEditorSuspendedWithDraft: true, explicitResume: true}};
                 }}'''
-                browser('run-code', code)
+                self.assertIn('"explicitResume":true', browser('run-code', code), 'Headless script must finish, not pause at a browser dialog')
             # A foreign project archived after a card was read cannot be reopened.
             registry = json.loads((data / 'projects.json').read_text())
             next(p for p in registry['projects'] if p['id'] == foreign)['archivedAt'] = '2026-01-01'
@@ -276,7 +378,7 @@ class NativeConnectedTests(unittest.TestCase):
             (root / 'result.json').write_text(json.dumps({'http': True, 'duplicateIds': True, 'originGuards': True, 'ownerEditRefresh': True, 'guardedOwnerOpen': True, 'archiveNavigationRejected': True, 'partialCoverage': True, 'corruptRegistryRejected': True, 'nativeMutationsLifecycleGuarded': True, 'customPrefixMatchesCli': True, 'registryPMWithSharedPorts': native_pm, 'headlessUi': browser_open}))
         finally:
             if browser_open: browser('close')
-            foreign_server.terminate(); alpha_server.terminate(); server.terminate()
-            foreign_server.wait(timeout=10); alpha_server.wait(timeout=10); server.wait(timeout=10); server_log.close()
+            foreign_server.terminate(); alpha_server.terminate(); beta_server.terminate(); server.terminate()
+            foreign_server.wait(timeout=10); alpha_server.wait(timeout=10); beta_server.wait(timeout=10); server.wait(timeout=10); server_log.close()
 
 if __name__ == '__main__': unittest.main()

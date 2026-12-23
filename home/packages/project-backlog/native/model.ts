@@ -8,7 +8,7 @@ import {taskRouteOf} from '../web/lib/task-links';
 export type Kind = 'task' | 'document' | 'decision';
 export type RawScope = { key: string; projectId: string; streamId: string | null; name: string; projectName?: string; disabled?: boolean; port?: number; store?: string; error?: string; config?: string; records?: Record<Kind, {path: string; content: string}[]> };
 export type Manifest = { projectId: string; projectName: string; currentScope: string; allProjects?: boolean; scopes: RawScope[] };
-export type RecordItem = { key: string; scope: string; projectId: string; projectName: string; owner: string; kind: Kind; id: string; title: string; status: string; content: string; parent?: string; dependencies: string[]; links: string[]; connections: string[]; unresolved: string[]; children: number };
+export type RecordItem = { key: string; scope: string; projectId: string; projectName: string; owner: string; kind: Kind; id: string; title: string; status: string; content: string; priority?: string; dueDate?: string; assignee?: string[]; labels?: string[]; createdDate?: string; updatedDate?: string; resolvedLinks?: {href: string; key: string}[]; parent?: string; dependencies: string[]; links: string[]; connections: string[]; unresolved: string[]; children: number };
 export type Snapshot = { projectId: string; projectName: string; currentScope: string; allProjects?: boolean; loadedAt: string; scopes: {key: string; projectId: string; projectName: string; name: string; streamId: string | null; error?: string; disabled?: boolean; statuses: string[]}[]; records: RecordItem[] };
 export const identity = (project: string, scope: string, kind: Kind, id: string) => JSON.stringify([project, scope, kind, kind === 'task' ? canonicalTaskId(id).toLowerCase() : kind === 'document' ? documentIdKey(id) : decisionIdKey(id)]);
 
@@ -50,7 +50,9 @@ export function buildSnapshot(manifest: Manifest): Snapshot {
           const links = [...(task?.references ?? []), ...(task?.documentation ?? []), ...(content.match(/https?:\/\/[^\s<>"\])]+/g) ?? [])];
           owned.push({key, scope: raw.key, projectId: raw.projectId, projectName, owner: raw.streamId ? (manifest.allProjects ? `${projectName} · ${raw.name}` : raw.name) : `${projectName} · Project`, kind, id: item.id, title: item.title,
             status: 'status' in item ? String(item.status) : 'type' in item ? String(item.type) : '', content,
-            parent: task?.parentTaskId, dependencies: task?.dependencies ?? [], links: [...new Set(links)], connections: [], unresolved: [], children: 0});
+            priority: task?.priority, dueDate: task?.dueDate, assignee: task?.assignee, labels: task?.labels,
+            createdDate: 'createdDate' in item ? item.createdDate : item.date, updatedDate: 'updatedDate' in item ? item.updatedDate : undefined,
+            resolvedLinks: [], parent: task?.parentTaskId, dependencies: task?.dependencies ?? [], links: [...new Set(links)], connections: [], unresolved: [], children: 0});
         }
       }
       records.push(...owned);
@@ -58,7 +60,7 @@ export function buildSnapshot(manifest: Manifest): Snapshot {
   }
   const index = new Map(records.map(r => [r.key, r]));
   const connect = (r: RecordItem, key: string, label: string) => {
-    if (index.has(key)) r.connections.push(key);
+    if (index.has(key)) { r.connections.push(key); r.resolvedLinks?.push({href: label, key}); }
     else r.unresolved.push(label);
   };
   for (const r of records) {

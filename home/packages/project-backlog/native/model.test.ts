@@ -2,6 +2,7 @@ import {describe, expect, test} from 'bun:test';
 import {buildSnapshot, identity, selectRecords, type Manifest, type RawScope} from './model';
 import {createUrlPath, createRecordUrlPath} from '../web/utils/urlHelpers';
 import {matchesStatus} from './view';
+import {displayContent, localRecordLink, sortRecords, summarize, taskState} from './dashboard';
 const project = '11111111-1111-4111-8111-111111111111';
 const stream = '22222222-2222-4222-8222-222222222222';
 const other = '33333333-3333-4333-8333-333333333333';
@@ -135,6 +136,48 @@ describe('qualified read model using upstream parsers', () => {
     expect(snapshot.records.filter(r => matchesStatus(r, 'unfinished', snapshot.scopes)).map(r => r.title)).toEqual(['Still open']);
     expect(snapshot.records.filter(r => matchesStatus(r, 'any', snapshot.scopes))).toHaveLength(2);
     expect(snapshot.records.filter(r => matchesStatus(r, 'Shipped', snapshot.scopes)).map(r => r.title)).toEqual(['Finished']);
+  });
+  test('dashboard metadata comes from native fields, not prose or invented priorities', () => {
+    const raw = fixture();
+    const dated = task('TASK-1', 'Dated', 'priority: High\ndue_date: 2026-12-25\ncreated_date: 2026-12-01\nupdated_date: 2026-12-22');
+    dated.content = dated.content.replace('assignee: []', 'assignee: ["@sumeet"]').replace('labels: []', 'labels: [review]');
+    raw.scopes[1]!.records!.task.push(dated);
+    const record = buildSnapshot(raw).records[0]!;
+    expect(record.priority).toBe('high'); expect(record.dueDate).toStartWith('2026-12-25');
+    expect(record.assignee).toEqual(['@sumeet']); expect(record.labels).toEqual(['review']);
+    expect(record.updatedDate).toStartWith('2026-12-22');
+  });
+  test('dashboard summaries respect custom and single-status owners without guessing readiness', () => {
+    const raw = fixture();
+    raw.scopes[1]!.config = 'statuses: [Queued, Building, Reviewing, Shipped]';
+    for (const [n, status] of ['Queued', 'Building', 'Reviewing', 'Shipped', 'Unknown'].entries()) raw.scopes[1]!.records!.task.push({...task(`TASK-${n+1}`, status), content: task(`TASK-${n+1}`, status).content.replace('status: To Do', `status: ${status}`)});
+    raw.scopes[2]!.config = 'statuses: [Only]';
+    raw.scopes[2]!.records!.task.push({...task('TASK-1', 'Only'), content: task('TASK-1', 'Only').content.replace('status: To Do', 'status: Only')});
+    const snapshot = buildSnapshot(raw), stats = summarize(snapshot.records, snapshot.scopes);
+    expect(stats.open).toHaveLength(4); expect(stats.active.map(r => r.status)).toEqual(['Building', 'Reviewing']); expect(stats.done).toHaveLength(2);
+    expect(taskState(snapshot.records.find(r => r.status === 'Unknown')!, snapshot.scopes)).toBe('open');
+  });
+  test('display removes known scaffolding only, preserves prose and code', () => {
+    expect(displayContent('<!-- SECTION:DESCRIPTION:BEGIN -->\n# Hello\n<!-- SECTION:DESCRIPTION:END -->\n<!-- Keep this prose -->\n<unsafe>')).toBe('# Hello\n\n<!-- Keep this prose -->\n<unsafe>');
+  });
+  test('dashboard sorting is deterministic, non-mutating and leaves undated tasks last', () => {
+    const raw = fixture(); raw.scopes[1]!.records!.task.push(task('TASK-2', 'Beta'), task('TASK-10', 'Alpha', 'due_date: 2026-12-25'));
+    const records = buildSnapshot(raw).records;
+    expect(sortRecords(records, 'due').map(r => r.id)).toEqual(['TASK-10', 'TASK-2']);
+    expect(sortRecords(records, 'title').map(r => r.title)).toEqual(['Alpha', 'Beta']);
+    expect(sortRecords(records, 'owner').map(r => r.id)).toEqual(['TASK-2', 'TASK-10']);
+    expect(records[0]!.id).toBe('TASK-2');
+  });
+  test('formatted detail links remain qualified to the selected owner, never the viewer', () => {
+    const raw = fixture();
+    raw.scopes[0]!.records!.document.push(doc()); raw.scopes[1]!.records!.document.push(doc());
+    raw.scopes[1]!.records!.task.push(task('TASK-1', 'Local', '', 'http://127.0.0.1:17001/documentation/doc-1'));
+    const snapshot = buildSnapshot(raw), record = snapshot.records.find(r => r.kind === 'task')!;
+    expect(localRecordLink(snapshot, record, '/documentation/doc-1')?.scope).toBe(stream);
+    expect(localRecordLink(snapshot, record, 'http://127.0.0.1:17001/documentation/doc-1')?.scope).toBe(project);
+    expect(localRecordLink(snapshot, record, '/documentation/doc-99')).toBeUndefined();
+    expect(localRecordLink(snapshot, record, '//evil.invalid/documentation/doc-1')).toBeUndefined();
+    expect(localRecordLink(snapshot, record, '/tasks/1/local')?.key).toBe(record.key);
   });
   test('original status vocabularies are not silently mapped', () => {
     const raw = fixture();
