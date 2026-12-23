@@ -1,10 +1,11 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {useSearchParams} from 'react-router-dom';
 import type {RecordItem, Snapshot} from '../../connected/model';
-import {selectRecords} from '../../connected/view';
+import {selectRecords, matchesStatus} from '../../connected/view';
 
 export default function ConnectedWork() {
   const [params, setParams] = useSearchParams();
+  const allProjects = params.get('view') === 'everything' || params.get('scope') === 'everything';
   const [data, setData] = useState<Snapshot | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -24,13 +25,13 @@ export default function ConnectedWork() {
     if (request.current) return;
     const controller = new AbortController(); request.current = controller; setBusy(true);
     try {
-      const response = await fetch('/api/connected', {signal: controller.signal, cache: 'no-store'});
+      const response = await fetch(`/api/connected${allProjects ? '?view=everything' : ''}`, {signal: controller.signal, cache: 'no-store'});
       const value = await response.json();
       if (!response.ok) throw Error(value.error || 'Connected view unavailable');
       if (!controller.signal.aborted) { setData(value); setError(''); }
     } catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Refresh failed'); }
     finally { if (request.current === controller) request.current = null; if (!controller.signal.aborted) setBusy(false); }
-  }, []);
+  }, [allProjects]);
   useEffect(() => {
     void refresh();
     const timer = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 15000);
@@ -41,10 +42,13 @@ export default function ConnectedWork() {
   const tab = params.get('tab') === 'documents' ? 'documents' : 'board';
   const view = data ? selectRecords(data, scope) : {owned: [], context: []};
   const matches = (r: RecordItem) => `${r.owner} ${r.id} ${r.title} ${r.content}`.toLowerCase().includes(query.toLowerCase());
-  const owned = view.owned.filter(matches);
+  const status = params.get('status') ?? (allProjects ? 'unfinished' : 'any');
+  const owned = view.owned.filter(r => matches(r) && matchesStatus(r, status, data?.scopes ?? []));
+  const visibleScopes = data?.scopes.filter(s => scope === 'everything' || (scope === 'all' ? s.projectId === data.projectId : scope.startsWith('project:') ? s.projectId === scope.slice(8) : s.key === scope)) ?? [];
+  const projects = [...new Map(data?.scopes.map(s => [s.projectId, s.projectName]) ?? []).entries()];
   const context = view.context.filter(matches);
   const detail = data?.records.find(r => r.key === selected);
-  const editorUnavailable = Boolean(error) || Boolean(editor && !data?.records.some(r => r.key === editor.key));
+  const editorUnavailable = Boolean(error) || Boolean(data && Boolean(data.allProjects) !== allProjects) || Boolean(editor && !data?.records.some(r => r.key === editor.key));
   useEffect(() => {
     // Suspend rather than destroy an iframe's unsaved draft. Recovery never silently
     // resumes it: the user explicitly revalidates with Resume owning editor.
@@ -85,12 +89,12 @@ export default function ConnectedWork() {
     else if (detailRef.current) detailRef.current.focus();
     else scopeRef.current?.focus();
   };
-  const columns = [...new Set([...(data?.scopes.filter(s => scope === 'all' || s.key === scope).flatMap(s => s.statuses) ?? []), ...owned.filter(r => r.kind === 'task').map(r => r.status)])];
+  const columns = [...new Set([...visibleScopes.flatMap(s => s.statuses), ...owned.filter(r => r.kind === 'task').map(r => r.status)])].filter(value => status === 'any' || (status === 'unfinished' ? owned.some(r => r.kind === 'task' && r.status === value) : value === status));
   async function openRecord(r: RecordItem) {
     const epoch = ++editorEpoch.current;
     setOpening(true); setOpenError('');
     try {
-      const response = await fetch('/api/connected/open', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key: r.key})});
+      const response = await fetch('/api/connected/open', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({key: r.key, view: allProjects ? 'everything' : 'project'})});
       const value = await response.json();
       if (!response.ok) throw Error(value.error || 'Owner editor unavailable');
       // Keep the workspace viewer's origin/title stable. Crossing to another owner at
@@ -108,20 +112,23 @@ export default function ConnectedWork() {
   </button>;
   return <main className="p-4 lg:p-6 space-y-5 text-ink" aria-label="Connected work">
     <header className="flex flex-wrap items-start justify-between gap-3">
-      <div><h1 className="text-2xl font-semibold">Connected work</h1><p className="text-sm text-ink-2 mt-1">{data?.projectName ?? 'Project'} · One set of records, project-wide or focused on a stream.</p></div>
+      <div><h1 className="text-2xl font-semibold">Connected work</h1><p className="text-sm text-ink-2 mt-1">{allProjects ? 'All projects' : data?.projectName ?? 'Project'} · One set of records, across projects or focused on an owner.</p></div>
       <button type="button" className="rounded-control border border-line px-3 py-2 focus-ring" onClick={() => void refresh()} disabled={busy}>{busy ? 'Refreshing…' : 'Refresh'}</button>
     </header>
     {error && <p role="alert" className="border border-line rounded-control p-3">Refresh failed: {error}. {data ? 'Showing stale last-known data; editing is suspended. Refresh successfully, then explicitly resume the owning editor.' : 'No coverage is available. This is not an empty project.'}</p>}
     {data && <>
       <section aria-label="Scope coverage" className="text-sm text-ink-2">
-        <p>{data.scopes.filter(s => !s.error).length} of {data.scopes.length} active opted-in scopes loaded · {new Date(data.loadedAt).toLocaleString()} · refreshes every 15 seconds while visible.</p>
-        {data.scopes.some(s => s.error) && <div role="alert"><strong>Incomplete coverage — unavailable scopes:</strong><ul>{data.scopes.filter(s => s.error).map(s => <li key={s.key}>{s.name}: {s.error}</li>)}</ul></div>}
+        <p>{data.scopes.filter(s => !s.error).length} of {data.scopes.length} active {allProjects ? 'registered' : 'opted-in'} scopes loaded · {new Date(data.loadedAt).toLocaleString()} · refreshes every 15 seconds while visible.</p>
+        {data.scopes.some(s => s.error) && <div role="alert"><strong>Incomplete coverage — unavailable scopes:</strong><ul>{data.scopes.filter(s => s.error).map(s => <li key={s.key}>{s.projectName} / {s.streamId ? s.name : 'Project'}: {s.error}</li>)}</ul></div>}
         <p>Archived scopes and archived records are excluded. Statuses are owner-set; local prerequisites do not prove cross-stream readiness.</p>
       </section>
       <div className="flex flex-wrap gap-3 items-end">
-        <label className="text-sm">Scope<select ref={scopeRef} aria-label="Scope" value={scope} onChange={e => update('scope', e.target.value)} className="block bg-surface border border-line rounded-control p-2 focus-ring">
-          <option value="all">Whole project · all streams</option>{data.scopes.map(s => <option key={s.key} value={s.key}>{s.streamId ? s.name : `${s.name} · Project-owned`}{s.error ? ' (unavailable)' : ''}</option>)}
+        <label className="text-sm">Scope<select ref={scopeRef} aria-label="Scope" value={scope} onChange={e => {const next = new URLSearchParams(params); next.set('scope', e.target.value); if (e.target.value === 'everything') next.set('view', 'everything'); else if (e.target.value === 'all') next.delete('view'); setParams(next);}} className="block bg-surface border border-line rounded-control p-2 focus-ring">
+          <option value="everything">Everything · all projects and streams</option>
+          <option value="all">Whole project · all streams</option>
+          {data.allProjects ? projects.map(([id, name]) => <optgroup key={id} label={name}><option value={`project:${id}`}>{name} · all streams</option>{data.scopes.filter(s => s.projectId === id).map(s => <option key={s.key} value={s.key}>{s.streamId ? s.name : `${s.name} · Project-owned`}{s.error ? ' (unavailable)' : ''}</option>)}</optgroup>) : data.scopes.map(s => <option key={s.key} value={s.key}>{s.streamId ? s.name : `${s.name} · Project-owned`}{s.error ? ' (unavailable)' : ''}</option>)}
         </select></label>
+        <label className="text-sm">Status<select aria-label="Status" value={status} onChange={e => update('status', e.target.value)} className="block bg-surface border border-line rounded-control p-2 focus-ring"><option value="unfinished">Unfinished · hide each owner's final status</option><option value="any">All statuses</option>{[...new Set(visibleScopes.flatMap(s => s.statuses))].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
         <label className="text-sm flex-1">Search work and documentation<input aria-label="Search connected work" value={query} onChange={e => setQuery(e.target.value)} className="block w-full bg-surface border border-line rounded-control p-2 focus-ring" placeholder="Title, owner, ID or document text" /></label>
       </div>
       <nav aria-label="Connected sections" className="flex gap-2">
@@ -132,7 +139,7 @@ export default function ConnectedWork() {
         <button className="border border-line rounded-control px-3 py-1 focus-ring" onClick={closeDetail}>Close record</button>
         {detail ? <>
           <h2 className="text-xl font-semibold">{detail.title}</h2><p>{detail.owner} / {detail.id} · {detail.kind} · {detail.status}</p>
-          <button ref={openButtonRef} className="border border-line rounded-control px-3 py-2 focus-ring" disabled={Boolean(error) || opening} onClick={() => void openRecord(detail)}>{opening ? 'Opening owner…' : editor?.key === detail.key && editorSuspended ? 'Resume owning editor' : 'Open in owning editor'}</button>
+          <button ref={openButtonRef} className="border border-line rounded-control px-3 py-2 focus-ring" disabled={editorUnavailable || opening} onClick={() => void openRecord(detail)}>{opening ? 'Opening owner…' : editor?.key === detail.key && editorSuspended ? 'Resume owning editor' : 'Open in owning editor'}</button>
         </> : <p role="status">This record or its owner is no longer available. Refresh or choose another record.</p>}
         {openError && <p role="alert">{openError}</p>}
         {editor?.key === selected && <section aria-label="Owning editor" className="space-y-2">
@@ -157,7 +164,7 @@ export default function ConnectedWork() {
         </section>)}
       </section> : <section aria-label="Project documentation" className="grid gap-3 lg:grid-cols-2">{owned.filter(r => r.kind !== 'task').map(r => card(r))}</section>}
       {owned.filter(r => tab === 'board' ? r.kind === 'task' : r.kind !== 'task').length === 0 && <p>No matching owned {tab === 'board' ? 'work' : 'documents'} in loaded scopes. Check coverage above.</p>}
-      {scope !== 'all' && <section aria-label="Related project and stream context" className="space-y-3 border-t border-line pt-4"><h2 className="text-lg font-semibold">Related project and stream context</h2><p className="text-sm text-ink-2">Incoming and outgoing links to this scope. These records remain with their owners and are not counted as this stream's work. Untyped links do not establish parenthood or blockers.</p><div className="grid gap-3 lg:grid-cols-2">{context.map(r => card(r, true))}</div>{!context.length && <p>No indexed links to other loaded scopes. Missing or unindexed references appear in record detail.</p>}</section>}
+      {scope !== 'all' && scope !== 'everything' && !scope.startsWith('project:') && <section aria-label="Related project and stream context" className="space-y-3 border-t border-line pt-4"><h2 className="text-lg font-semibold">Related project and stream context</h2><p className="text-sm text-ink-2">Incoming and outgoing links to this scope. These records remain with their owners and are not counted as this stream's work. Untyped links do not establish parenthood or blockers.</p><div className="grid gap-3 lg:grid-cols-2">{context.map(r => card(r, true))}</div>{!context.length && <p>No indexed links to other loaded scopes. Missing or unindexed references appear in record detail.</p>}</section>}
     </>}
   </main>;
 }

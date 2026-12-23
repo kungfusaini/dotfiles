@@ -1,6 +1,7 @@
 import {describe, expect, test} from 'bun:test';
 import {buildSnapshot, identity, selectRecords, type Manifest, type RawScope} from './model';
 import {createUrlPath, createRecordUrlPath} from '../web/utils/urlHelpers';
+import {matchesStatus} from './view';
 const project = '11111111-1111-4111-8111-111111111111';
 const stream = '22222222-2222-4222-8222-222222222222';
 const other = '33333333-3333-4333-8333-333333333333';
@@ -94,6 +95,46 @@ describe('qualified read model using upstream parsers', () => {
   test('invalid serialized task_prefix fails scope coverage rather than silently using TASK', () => {
     const raw = fixture(); raw.scopes[1]!.config = 'statuses: [To Do]\ntask_prefix: [CC]\n';
     expect(buildSnapshot(raw).scopes[1]!.error).toBe('Invalid task_prefix configuration');
+  });
+  test('global identities, same-store links and project filters retain the real project', () => {
+    const raw = fixture(); raw.allProjects = true;
+    const foreignProject = '44444444-4444-4444-8444-444444444444';
+    const foreignStream = '55555555-5555-4555-8555-555555555555';
+    const foreign = {...scope(foreignStream, 'Alpha', 17102), projectId: foreignProject, projectName: 'Second'};
+    raw.scopes.push(foreign);
+    raw.scopes[1]!.records!.task.push(task('TASK-1', 'Local'));
+    foreign.records!.task.push(task('TASK-1', 'Foreign parent'), task('TASK-1.1', 'Foreign child', 'parent_task_id: TASK-1\ndependencies: [TASK-1]'));
+    raw.scopes[0]!.records!.document.push(doc('Supports http://127.0.0.1:17102/tasks/TASK-1'));
+    const snapshot = buildSnapshot(raw);
+    expect(selectRecords(snapshot, 'everything').owned).toHaveLength(4);
+    expect(selectRecords(snapshot, 'all').owned).toHaveLength(2);
+    expect(selectRecords(snapshot, `project:${foreignProject}`).owned).toHaveLength(2);
+    const parent = snapshot.records.find(r => r.title === 'Foreign parent')!;
+    expect(parent.key).toBe(identity(foreignProject, foreignStream, 'task', 'TASK-1'));
+    expect(parent.owner).toBe('Second · Alpha');
+    expect(parent.children).toBe(1);
+    expect(snapshot.records.find(r => r.title === 'Foreign child')!.connections).toEqual([parent.key]);
+    expect(snapshot.records.find(r => r.kind === 'document')!.connections).toContain(parent.key);
+    expect(snapshot.records.find(r => r.title === 'Local')!.children).toBe(0);
+  });
+  test('ambiguous cross-project navigation aliases never retarget a reference', () => {
+    const raw = fixture(); raw.allProjects = true;
+    raw.scopes[2]!.port = raw.scopes[1]!.port;
+    raw.scopes[0]!.records!.document.push(doc('http://127.0.0.1:17002/tasks/TASK-1'));
+    raw.scopes[1]!.records!.task.push(task('TASK-1', 'Local'));
+    raw.scopes[2]!.records!.task.push(task('TASK-1', 'Other'));
+    const goal = buildSnapshot(raw).records.find(r => r.kind === 'document')!;
+    expect(goal.connections).toEqual([]); expect(goal.unresolved).toHaveLength(1);
+  });
+  test('unfinished uses each owning final status, including single-status owners', () => {
+    const raw = fixture();
+    raw.scopes[1]!.config = 'statuses: [Shipped]';
+    raw.scopes[1]!.records!.task.push({...task('TASK-1', 'Finished'), content: task('TASK-1', 'Finished').content.replace('status: To Do', 'status: Shipped')});
+    raw.scopes[2]!.records!.task.push(task('TASK-1', 'Still open'));
+    const snapshot = buildSnapshot(raw);
+    expect(snapshot.records.filter(r => matchesStatus(r, 'unfinished', snapshot.scopes)).map(r => r.title)).toEqual(['Still open']);
+    expect(snapshot.records.filter(r => matchesStatus(r, 'any', snapshot.scopes))).toHaveLength(2);
+    expect(snapshot.records.filter(r => matchesStatus(r, 'Shipped', snapshot.scopes)).map(r => r.title)).toEqual(['Finished']);
   });
   test('original status vocabularies are not silently mapped', () => {
     const raw = fixture();

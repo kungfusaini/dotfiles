@@ -327,18 +327,21 @@ def main():
         parser = argparse.ArgumentParser()
         parser.add_argument("--scope", required=True)
         parser.add_argument("--target")
+        parser.add_argument("--all-projects", action="store_true")
         options = parser.parse_args(args[1:])
+        if options.all_projects and args[0] == "connected-validate":
+            raise RuntimeError("Mutation validation is always owner-local")
         scope = select_scope(config, key=options.scope)
         if not scope:
             raise RuntimeError("Backlog is not enabled for this scope")
         from connected_records import manifest, open_owner, validate_owner
         bridge = sys.modules[__name__]
         if args[0] == "connected-snapshot":
-            value = manifest(bridge, config, scope)
+            value = manifest(bridge, config, scope, all_projects=options.all_projects)
         elif args[0] == "connected-validate":
             value = validate_owner(bridge, config, scope)
         else:
-            value = open_owner(bridge, config, scope, options.target)
+            value = open_owner(bridge, config, scope, options.target, all_projects=options.all_projects)
         print(json.dumps(value))
         return
     if args == ["new-projects"]:

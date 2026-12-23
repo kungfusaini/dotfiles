@@ -22,27 +22,32 @@ class NativeConnectedTests(unittest.TestCase):
         cache.mkdir(parents=True, exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix='connected-ui.', dir=cache))
         print(f'Connected HTTP/UI artifacts: {root}', flush=True)
-        project, alpha, beta = [str(uuid.uuid4()) for _ in range(3)]
+        project, alpha, beta, foreign, disabled = [str(uuid.uuid4()) for _ in range(5)]
         native_pm = os.environ.get('BACKLOG_NEW_PROJECT_PM') == '1'
         data = root / 'data'; home = data / 'projects' / project
         home.mkdir(parents=True)
-        (data / 'projects.json').write_text(json.dumps({'version': 1, 'projects': [{'id': project, 'name': 'Fixture project', 'mainDirectory': str(root), **({'workingRecords':'backlog'} if native_pm else {})}]}))
+        (data / 'projects.json').write_text(json.dumps({'version': 1, 'projects': [{'id': key, 'name': name, 'mainDirectory': str(root), **({'workingRecords':'backlog'} if native_pm and key != disabled else {})} for key, name in [(project, 'Fixture project'), (foreign, 'Second project'), (disabled, 'Not enabled')]]}))
+        for key in [foreign, disabled]:
+            foreign_home = data / 'projects' / key
+            foreign_home.mkdir(parents=True)
+            (foreign_home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': []}))
         streams = [{'id': alpha, 'name': 'Alpha'}, {'id': beta, 'name': 'Beta'}]
         (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': streams}))
         ports = []
-        for _ in range(3):
+        for _ in range(4):
             with socket.socket() as s:
                 s.bind(('127.0.0.1', 0)); ports.append(s.getsockname()[1])
-        scopes = [{'projectId': project, 'streamId': key if key != project else None, 'port': port} for key, port in zip([project, alpha, beta], ports)]
+        scopes = [{'projectId': project, 'streamId': key if key != project else None, 'port': port} for key, port in zip([project, alpha, beta, foreign], ports)]
+        scopes[-1]['projectId'] = foreign; scopes[-1]['streamId'] = None
         config = root / 'settings.json'; config.write_text(json.dumps({'binary': os.environ['BACKLOG_TEST_BINARY'], 'scopes': [] if native_pm else scopes, 'projects': [], 'newProjects':native_pm, 'defaultPorts':[min(ports),max(ports)]}))
         if native_pm:
             # Explicit test-server use: previously reserved aliases in the shared pool.
             # Creation itself has a separate no-allocation acceptance test.
-            (data/'.backlog-default-ports.json').write_text(json.dumps({'version':1,'ports':dict(zip([project,alpha,beta],ports))}))
+            (data/'.backlog-default-ports.json').write_text(json.dumps({'version':1,'ports':dict(zip([project,alpha,beta,foreign],ports))}))
         env = {**os.environ, 'PROJECT_OBJECT_DATA_DIR': str(data), 'PROJECT_BACKLOG_CONFIG': str(config), 'PYTHONPATH': str(ROOT.parent / 'project-object/lib'), 'PYTHONDONTWRITEBYTECODE': '1'}
         stores = {}
-        for key, name in [(project, 'Fixture project'), (alpha, 'Alpha'), (beta, 'Beta')]:
-            scope_home = home if key == project else home / 'streams' / key
+        for key, name in [(project, 'Fixture project'), (alpha, 'Alpha'), (beta, 'Beta'), (foreign, 'Second project')]:
+            scope_home = data / 'projects' / foreign if key == foreign else home if key == project else home / 'streams' / key
             store = scope_home / 'issues'; store.mkdir(parents=True); stores[key] = store
             child_env = {**env, 'BACKLOG_CWD': str(store)}
             subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'init', name + ' — Issues', '--defaults', '--no-git', '--integration-mode', 'none', '--auto-open-browser', 'false'], cwd=store, env=child_env, check=True, capture_output=True, timeout=30)
@@ -59,6 +64,7 @@ class NativeConnectedTests(unittest.TestCase):
         url = f'http://127.0.0.1:{ports[0]}'
         server_log = (root / 'server.log').open('w')
         server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', project], env=env, stdout=server_log, stderr=server_log)
+        foreign_server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', foreign], env=env, stdout=server_log, stderr=server_log)
         alpha_server = subprocess.Popen([sys.executable, str(fixture_bridge), 'serve', '--scope', alpha], env=env, stdout=server_log, stderr=server_log)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def request(path, body=None, headers=None):
@@ -91,12 +97,41 @@ class NativeConnectedTests(unittest.TestCase):
             for headers in [{'Origin': 'https://foreign.invalid'}, {'Host': 'foreign.invalid'}]:
                 with self.assertRaises(urllib.error.HTTPError) as error: request('/api/connected', headers=headers)
                 self.assertEqual(error.exception.code, 403)
+            global_view = request('/api/connected?view=everything')
+            self.assertEqual(len(global_view['scopes']), 5)
+            self.assertTrue(next(s for s in global_view['scopes'] if s['key'] == disabled)['error'])
+            foreign_task = next(r for r in global_view['records'] if r['projectId'] == foreign and r['kind'] == 'task')
+            self.assertNotIn(foreign_task['key'], [r['key'] for r in first['records']])
+            with self.assertRaises(urllib.error.HTTPError): request('/api/connected/open', {'key': foreign_task['key']})
+            self.assertEqual(request('/api/connected/open', {'key': foreign_task['key'], 'view': 'everything'})['url'], f'http://127.0.0.1:{ports[3]}/tasks/TASK-1')
+            subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'edit', 'TASK-1', '-s', 'Done'], cwd=stores[foreign], env={**env, 'BACKLOG_CWD': str(stores[foreign])}, check=True, capture_output=True)
             if os.environ.get('BACKLOG_CONNECTED_UI') == '1':
                 # Enough cards to reproduce selection below the viewport, not just at the top.
                 for n in range(12):
                     subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'create', f'Long board item {n}', '--plain'], cwd=stores[project], env={**env, 'BACKLOG_CWD': str(stores[project])}, check=True, capture_output=True)
                 browser('open', url + '/connected'); browser_open = True
                 code = f'''async page => {{
+                  await page.getByRole('combobox', {{name:'Scope',exact:true}}).selectOption('everything');
+                  await page.getByText('Second project / Project: Backlog is not enabled for this owner', {{exact:true}}).waitFor({{state:'hidden'}});
+                  await page.getByRole('combobox', {{name:'Scope',exact:true}}).locator('option[value="project:{foreign}"]').waitFor({{state:'attached'}});
+                  await page.getByRole('combobox', {{name:'Scope',exact:true}}).selectOption('project:{foreign}');
+                  if (await page.getByRole('region', {{name:'Project board',exact:true}}).getByRole('button').count()) throw Error('completed global task was not hidden by default');
+                  await page.getByRole('combobox', {{name:'Status',exact:true}}).selectOption('any');
+                  await page.getByRole('button', {{name:'Second project · Project / TASK-1: Second project work',exact:true}}).waitFor();
+                  await page.getByRole('button', {{name:'Documentation (1)',exact:true}}).click();
+                  await page.getByRole('button', {{name:'Second project · Project / doc-1: Second project documentation',exact:true}}).click();
+                  await page.getByRole('button', {{name:'Open in owning editor',exact:true}}).click();
+                  const foreignFrame = page.frameLocator('iframe');
+                  await foreignFrame.getByRole('button', {{name:'Edit',exact:true}}).click();
+                  await foreignFrame.locator('textarea').fill('Cross-project edit in the original owner');
+                  await foreignFrame.getByRole('button', {{name:'Save',exact:true}}).click();
+                  await foreignFrame.getByRole('button', {{name:'Edit',exact:true}}).waitFor();
+                  if (!page.url().startsWith('{url}/connected')) throw Error('global edit left the original viewer');
+                  await page.getByRole('combobox', {{name:'Scope',exact:true}}).selectOption('all');
+                  await page.waitForFunction(() => !location.search.includes('view=everything'));
+                  await page.getByRole('combobox', {{name:'Scope',exact:true}}).locator('option[value="project:{foreign}"]').waitFor({{state:'detached'}});
+                  if (await page.getByRole('combobox', {{name:'Status',exact:true}}).inputValue() !== 'any') throw Error('local all-status default was not restored');
+                  await page.goto('{url}/connected');
                   await page.getByRole('heading', {{name: 'Connected work', exact: true}}).waitFor();
                   await page.getByRole('button', {{name: 'Alpha / TASK-1: Alpha work', exact: true}}).waitFor();
                   await page.getByRole('button', {{name: 'Beta / TASK-1: Beta work', exact: true}}).waitFor();
@@ -174,6 +209,12 @@ class NativeConnectedTests(unittest.TestCase):
                   return {{projectBoard: true, streamFilter: true, parentContext: true, documents: true, keyboard: true, search: true, embeddedOwnerEdit: true, viewerIdentityRetained: true, detailRevealAndReturn: true, staleEditorSuspendedWithDraft: true, explicitResume: true}};
                 }}'''
                 browser('run-code', code)
+            # A foreign project archived after a card was read cannot be reopened.
+            registry = json.loads((data / 'projects.json').read_text())
+            next(p for p in registry['projects'] if p['id'] == foreign)['archivedAt'] = '2026-01-01'
+            (data / 'projects.json').write_text(json.dumps(registry))
+            self.assertNotIn(foreign, [s['key'] for s in request('/api/connected?view=everything')['scopes']])
+            with self.assertRaises(urllib.error.HTTPError): request('/api/connected/open', {'key': foreign_task['key'], 'view': 'everything'})
             # Refresh reads actual owner edits, not copied cards.
             subprocess.run([os.environ['BACKLOG_TEST_BINARY'], 'task', 'edit', 'TASK-1', '--title', 'Alpha updated'], cwd=stores[alpha], env={**env, 'BACKLOG_CWD': str(stores[alpha])}, check=True, capture_output=True)
             refreshed = request('/api/connected')
@@ -235,7 +276,7 @@ class NativeConnectedTests(unittest.TestCase):
             (root / 'result.json').write_text(json.dumps({'http': True, 'duplicateIds': True, 'originGuards': True, 'ownerEditRefresh': True, 'guardedOwnerOpen': True, 'archiveNavigationRejected': True, 'partialCoverage': True, 'corruptRegistryRejected': True, 'nativeMutationsLifecycleGuarded': True, 'customPrefixMatchesCli': True, 'registryPMWithSharedPorts': native_pm, 'headlessUi': browser_open}))
         finally:
             if browser_open: browser('close')
-            alpha_server.terminate(); server.terminate()
-            alpha_server.wait(timeout=10); server.wait(timeout=10); server_log.close()
+            foreign_server.terminate(); alpha_server.terminate(); server.terminate()
+            foreign_server.wait(timeout=10); alpha_server.wait(timeout=10); server.wait(timeout=10); server_log.close()
 
 if __name__ == '__main__': unittest.main()

@@ -141,7 +141,9 @@ def known_ports(bridge, config, project):
         os.close(fd)
 
 
-def manifest(bridge, config, source):
+def manifest(bridge, config, source, all_projects=False):
+    if all_projects:
+        return global_manifest(bridge, config, source)
     project, scopes = candidates(bridge, config, source)
     ports = known_ports(bridge, config, project)
     result = []
@@ -169,6 +171,66 @@ def manifest(bridge, config, source):
             'currentScope': bridge.scope_key(source), 'scopes': result}
 
 
+def global_manifest(bridge, config, source):
+    """Enumerate registered owners, not paths or stores discovered from disk."""
+    bridge.resolve(source)
+    root = bridge.data_root()
+
+    def inventory():
+        registry, _ = bridge.read_registry(root / 'projects.json', root)
+        result = []
+        for project in registry['projects']:
+            if project.get('archivedAt'):
+                continue
+            streams = bridge.read_stream_registry(root, project)['streams']
+            result.append((project, [s for s in streams if not s.get('archivedAt')]))
+        return result
+
+    before = inventory()
+    result = []
+    total_bytes = 0
+    for project, streams in before:
+        ports = None
+        port_error = None
+        for stream in [None, *streams]:
+            key = stream['id'] if stream else project['id']
+            scope = bridge.select_scope(config, project['id'], stream['id'] if stream else None)
+            entry = {'key': key, 'projectId': project['id'], 'projectName': project['name'],
+                     'streamId': stream['id'] if stream else None,
+                     'name': stream['name'] if stream else project['name']}
+            if not scope:
+                entry['error'] = 'Backlog is not enabled for this owner'
+                entry['disabled'] = True
+                result.append(entry)
+                continue
+            try:
+                if ports is None and port_error is None:
+                    try:
+                        ports = known_ports(bridge, config, project)
+                    except (OSError, ValueError, RuntimeError, bridge.RegistryError) as error:
+                        port_error = str(error)
+                if port_error:
+                    raise RuntimeError(port_error)
+                entry['port'] = scope.get('port', ports.get(key))
+                snapshot = store_snapshot(bridge, scope)
+                total_bytes += len(json.dumps(snapshot).encode('utf-8'))
+                if total_bytes > 48 * 1024 * 1024:
+                    raise RuntimeError('Global snapshot exceeds its size limit')
+                entry.update(snapshot)
+                home, _ = bridge.resolve(scope)
+                entry['store'] = str(home / 'issues')
+            except (OSError, ValueError, RuntimeError, bridge.RegistryError) as error:
+                entry['error'] = str(error)
+            result.append(entry)
+    # Changes in any participating registry invalidate the entire read, not just a card.
+    if before != inventory():
+        raise RuntimeError('Global owners changed during read; refresh to retry')
+    bridge.resolve(source)
+    return {'projectId': source['projectId'],
+            'projectName': next(p['name'] for p, _ in before if p['id'] == source['projectId']),
+            'currentScope': bridge.scope_key(source), 'allProjects': True, 'scopes': result}
+
+
 def validate_owner(bridge, config, source):
     """Fresh, non-initializing check immediately before a native API mutation.
 
@@ -181,9 +243,15 @@ def validate_owner(bridge, config, source):
     return {'writable': True}
 
 
-def open_owner(bridge, config, source, target):
-    _, scopes = candidates(bridge, config, source)
-    scope = next((s for s, _ in scopes if bridge.scope_key(s) == target), None)
+def open_owner(bridge, config, source, target, all_projects=False):
+    if all_projects:
+        # Global navigation is explicit; normal project navigation stays project-local.
+        current = global_manifest(bridge, config, source)
+        owner = next((s for s in current['scopes'] if s['key'] == target and not s.get('error')), None)
+        scope = bridge.select_scope(config, owner['projectId'], owner['streamId']) if owner else None
+    else:
+        _, scopes = candidates(bridge, config, source)
+        scope = next((s for s, _ in scopes if bridge.scope_key(s) == target), None)
     if scope is None:
         raise RuntimeError('Owner is missing, archived, foreign or not opted in')
     # Explicit navigation may reserve a port/start an owner server, but may not initialize records.

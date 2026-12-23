@@ -146,6 +146,71 @@ class ConnectedTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'missing or archived'):
             connected.validate_owner(bridge, self.config, self.source)
 
+    def add_project(self, enabled=True):
+        project_id, stream_id = str(uuid.uuid4()), str(uuid.uuid4())
+        project = {'id': project_id, 'name': 'Second project', 'mainDirectory': str(self.root)}
+        home = self.data / 'projects' / project_id
+        home.mkdir()
+        (home / 'streams' / stream_id).mkdir(parents=True)
+        (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': [{'id': stream_id, 'name': 'Alpha'}]}))
+        (self.data / 'projects.json').write_text(json.dumps({'version': 1, 'projects': [self.project, project]}))
+        if enabled:
+            self.config['projects'].append({'projectId': project_id, 'ports': [17101, 17110]})
+        for scope_home in [home, home / 'streams' / stream_id]:
+            store = scope_home / 'issues/backlog'
+            (store / 'tasks').mkdir(parents=True)
+            (store / 'config.yml').write_text('statuses: [To Do, Done]\n')
+            (store / 'tasks/task-1 - Work.md').write_text('---\nid: TASK-1\ntitle: Other work\nstatus: To Do\n---\n')
+        return project_id, stream_id, home
+
+    def test_global_snapshot_preserves_owners_and_is_side_effect_free(self):
+        project_id, stream_id, _ = self.add_project()
+        before = {str(p): p.read_bytes() for p in self.data.rglob('*') if p.is_file()}
+        with mock.patch.object(bridge, 'ensure_store', side_effect=AssertionError('No initialization')), mock.patch.object(connected.subprocess, 'run', side_effect=AssertionError('No services')):
+            result = connected.manifest(bridge, self.config, self.source, all_projects=True)
+        self.assertEqual(len(result['scopes']), 5)
+        owner = next(s for s in result['scopes'] if s['key'] == stream_id)
+        self.assertEqual(owner['projectId'], project_id)
+        self.assertEqual(owner['projectName'], 'Second project')
+        self.assertEqual(len(self.snapshot()['scopes']), 3)
+        self.assertEqual(before, {str(p): p.read_bytes() for p in self.data.rglob('*') if p.is_file()})
+
+    def test_global_disabled_owners_visible_without_reading_their_stores(self):
+        project_id, stream_id, home = self.add_project(enabled=False)
+        (home / 'issues/backlog/tasks/task-1 - Work.md').write_text('PRIVATE OPTED OUT SENTINEL')
+        result = connected.manifest(bridge, self.config, self.source, all_projects=True)
+        owners = [s for s in result['scopes'] if s['projectId'] == project_id]
+        self.assertEqual(len(owners), 2)
+        self.assertTrue(all(s['disabled'] and s['error'] and 'records' not in s for s in owners))
+        self.assertNotIn('PRIVATE OPTED OUT SENTINEL', json.dumps(result))
+        # Explicit stream opt-in works even when its parent is not opted in.
+        self.config['scopes'].append({'projectId': project_id, 'streamId': stream_id, 'port': 17101})
+        result = connected.manifest(bridge, self.config, self.source, all_projects=True)
+        self.assertIn('records', next(s for s in result['scopes'] if s['key'] == stream_id))
+
+    def test_global_foreign_owner_open_requires_explicit_global_mode(self):
+        _, stream_id, _ = self.add_project()
+        with self.assertRaisesRegex(RuntimeError, 'Owner is missing'):
+            connected.open_owner(bridge, self.config, self.source, stream_id)
+        with mock.patch.object(bridge, 'project_name', return_value='Fixture'), mock.patch.object(bridge, 'api_project_name', return_value='Fixture'), mock.patch.object(connected.subprocess, 'run'):
+            result = connected.open_owner(bridge, self.config, self.source, stream_id, all_projects=True)
+        self.assertRegex(result['origin'], ':1710[1-9]$')
+
+    def test_global_corrupt_foreign_registry_fails_and_owner_changes_reject_snapshot(self):
+        _, _, home = self.add_project()
+        original = connected.store_snapshot
+        def read(bridge, scope):
+            value = original(bridge, scope)
+            if scope['projectId'] != self.project_id:
+                (home / 'streams.json').write_text(json.dumps({'version': 1, 'streams': []}))
+            return value
+        with mock.patch.object(connected, 'store_snapshot', side_effect=read):
+            with self.assertRaisesRegex(RuntimeError, 'changed during read'):
+                connected.manifest(bridge, self.config, self.source, all_projects=True)
+        (home / 'streams.json').write_text('{')
+        with self.assertRaises(bridge.RegistryError):
+            connected.manifest(bridge, self.config, self.source, all_projects=True)
+
     def test_owner_open_is_explicit_guarded_and_does_not_launch_a_window(self):
         with mock.patch.object(bridge, 'project_name', return_value='Fixture'), mock.patch.object(bridge, 'api_project_name', return_value='Fixture'), mock.patch.object(connected.subprocess, 'run') as run:
             result = connected.open_owner(bridge, self.config, self.source, self.other_id)

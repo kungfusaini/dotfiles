@@ -24,24 +24,29 @@ export async function validateOwnerMutation(req: Request): Promise<Response | un
     return new Response(JSON.stringify({error: `Owner is not writable: ${error instanceof Error ? error.message : 'scope validation failed'}`}), {status: 409, headers});
   }
 }
-let pending: Promise<Snapshot> | undefined;
-export async function connectedSnapshot(): Promise<Snapshot> {
-  // Coalesce simultaneous polls; discard results after delivery, never persist another ledger.
-  if (!pending) pending = bridge('connected-snapshot').then((raw: Manifest) => buildSnapshot(raw)).finally(() => { pending = undefined; });
-  return pending;
+const pending = new Map<boolean, Promise<Snapshot>>();
+export async function connectedSnapshot(allProjects = false): Promise<Snapshot> {
+  // Coalesce only equivalent polls; project-local requests never receive global data.
+  let request = pending.get(allProjects);
+  if (!request) {
+    request = bridge('connected-snapshot', allProjects ? ['--all-projects'] : []).then((raw: Manifest) => buildSnapshot(raw)).finally(() => { pending.delete(allProjects); });
+    pending.set(allProjects, request);
+  }
+  return request;
 }
 export async function connectedRequest(req: Request): Promise<Response> {
   if (!connectedEnabled()) return new Response(JSON.stringify({error: 'Connected views are not enabled'}), {status: 404, headers});
   try {
     if (new URL(req.url).pathname.endsWith('/capabilities')) return new Response(JSON.stringify({enabled: true}), {headers});
-    if (req.method === 'GET') return new Response(JSON.stringify(await connectedSnapshot()), {headers});
-    const body = await req.json() as {key?: unknown};
+    if (req.method === 'GET') return new Response(JSON.stringify(await connectedSnapshot(new URL(req.url).searchParams.get('view') === 'everything')), {headers});
+    const body = await req.json() as {key?: unknown; view?: unknown};
     if (typeof body.key !== 'string' || body.key.length > 1000) throw Error('Invalid record identity');
     // Re-read on explicit open; a stale card cannot route to another owner after archive.
-    const snapshot = buildSnapshot(await bridge('connected-snapshot'));
+    const extra = body.view === 'everything' ? ['--all-projects'] : [];
+    const snapshot = buildSnapshot(await bridge('connected-snapshot', extra));
     const record = snapshot.records.find(r => r.key === body.key);
     if (!record) throw Error('Record is missing or its owner is unavailable/archived');
-    const owner = await bridge('connected-open', ['--target', record.scope]);
+    const owner = await bridge('connected-open', ['--target', record.scope, ...extra]);
     const path = record.kind === 'task' ? 'tasks' : record.kind === 'document' ? 'documentation' : 'decisions';
     return new Response(JSON.stringify({url: `${owner.origin}/${path}/${encodeURIComponent(record.id)}`}), {headers});
   } catch (error) {
