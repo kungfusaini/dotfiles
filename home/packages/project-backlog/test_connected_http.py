@@ -64,6 +64,7 @@ class NativeConnectedTests(unittest.TestCase):
         fixture_bridge = fakebin / 'project-backlog'
         shutil.copyfile(ROOT / 'project-backlog.py', fixture_bridge); fixture_bridge.chmod(0o755)
         shutil.copyfile(ROOT / 'connected_records.py', fakebin / 'connected_records.py')
+        shutil.copyfile(ROOT / 'registry_migration.py', fakebin / 'registry_migration.py')
         env['PATH'] = str(fakebin) + ':' + os.environ['PATH']
         url = f'http://127.0.0.1:{ports[0]}'
         server_log = (root / 'server.log').open('w')
@@ -311,6 +312,28 @@ class NativeConnectedTests(unittest.TestCase):
                   return {{projectBoard: true, streamFilter: true, parentContext: true, documents: true, keyboard: true, search: true, embeddedOwnerEdit: true, viewerIdentityRetained: true, detailRevealAndReturn: true, staleEditorSuspendedWithDraft: true, explicitResume: true}};
                 }}'''
                 self.assertIn('"explicitResume":true', browser('run-code', code), 'Headless script must finish, not pause at a browser dialog')
+            if native_pm:
+                def policy(records, stream=None):
+                    command = [sys.executable, str(fixture_bridge), 'policy', '--project-id', project, '--records', records]
+                    if stream: command += ['--stream-id', stream]
+                    subprocess.run(command, env=env, check=True, capture_output=True)
+                policy('none', alpha)
+                self.assertTrue(next(s for s in request('/api/connected?view=everything')['scopes'] if s['key'] == alpha)['disabled'])
+                probe = urllib.request.Request(f'http://127.0.0.1:{ports[1]}/api/docs/doc-1', data=b'{"content":"Must not save after opt-out"}', headers={'Content-Type':'application/json'}, method='PUT')
+                with self.assertRaises(urllib.error.HTTPError) as error: opener.open(probe, timeout=20)
+                self.assertEqual(error.exception.code, 409)
+                policy('backlog', alpha)
+                policy('none')
+                with opener.open(f'http://127.0.0.1:{ports[1]}/api/connected', timeout=20) as response:
+                    stream_only = json.load(response)
+                self.assertEqual([s['key'] for s in stream_only['scopes']], [alpha])
+                stream_task = next(r for r in stream_only['records'] if r['kind'] == 'task')
+                open_probe = urllib.request.Request(f'http://127.0.0.1:{ports[1]}/api/connected/open', data=json.dumps({'key':stream_task['key']}).encode(), headers={'Content-Type':'application/json'}, method='POST')
+                with opener.open(open_probe, timeout=20) as response:
+                    self.assertEqual(json.load(response)['url'], f'http://127.0.0.1:{ports[1]}/tasks/TASK-1')
+                policy('backlog')
+                policy('inherit', alpha)
+                self.assertEqual(len(request('/api/connected')['scopes']), 3)
             # A foreign project archived after a card was read cannot be reopened.
             registry = json.loads((data / 'projects.json').read_text())
             next(p for p in registry['projects'] if p['id'] == foreign)['archivedAt'] = '2026-01-01'

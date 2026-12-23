@@ -1,9 +1,12 @@
-{ lib, stdenvNoCC, makeWrapper, python3, systemd, backlog, scopes, projects ? [ ], newProjects ? false, defaultPorts ? [ 16600 19999 ] }:
+{ lib, stdenvNoCC, makeWrapper, python3, systemd, backlog, newProjects ? false, defaultPorts ? [ 16600 19999 ] }:
 
 let
   settings = builtins.toJSON {
     binary = "${backlog}/bin/backlog";
-    inherit scopes projects newProjects defaultPorts;
+    inherit newProjects defaultPorts;
+    # Empty compatibility fields for old bridge fixtures and explicit imports.
+    scopes = [ ];
+    projects = [ ];
   };
 in stdenvNoCC.mkDerivation {
   pname = "project-backlog";
@@ -13,7 +16,7 @@ in stdenvNoCC.mkDerivation {
   installPhase = ''
     mkdir -p "$out/bin" "$out/lib"
     cp project-backlog.py "$out/bin/project-backlog"
-    cp connected_records.py "$out/bin/connected_records.py"
+    cp connected_records.py registry_migration.py "$out/bin/"
     cp ${../project-object/lib/project_object.py} "$out/lib/project_object.py"
     cat > "$out/lib/settings.json" <<'JSON'
     ${settings}

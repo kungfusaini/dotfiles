@@ -657,6 +657,7 @@ class PickerTests(unittest.TestCase):
         stream = {"id": str(uuid.uuid4()), "name": "Focused Work", "mainDirectory": None, "archivedAt": None}
         self.picker.write_json_atomic(self.picker.project_home(self.project) / "streams.json", {"version": 1, "streams": [stream]})
         registry = {"version": 1, "projects": [self.project]}
+        self.picker.write_json_atomic(self.picker.REGISTRY_PATH, registry)
         with mock.patch.object(self.picker, "live_workspace_exists", return_value=False):
             with self.assertRaisesRegex(ValueError, "already represented"):
                 self.picker.create_project(registry, "Alpha · Focused Work", str(self.root))
@@ -776,6 +777,30 @@ class PickerTests(unittest.TestCase):
         self.assertIsNone(records[sibling["id"]]["archivedAt"])
         self.assertEqual(records[sibling["id"]]["name"], "New sibling")
 
+    def test_noninteractive_archive_preserves_policy_changed_after_initial_read(self):
+        self.picker.initialize_project_home(self.project)
+        target = {'id': str(uuid.uuid4()), 'name': 'Target'}
+        sibling = {'id': str(uuid.uuid4()), 'name': 'Sibling'}
+        stale = {'version': 1, 'streams': [target, sibling]}
+        path = self.picker.project_home(self.project) / 'streams.json'
+        self.picker.write_json_atomic(path, stale)
+        def policy_changed(*_args):
+            # Policy commits after resolve_active_stream took its stale snapshot.
+            with self.picker.project_stream_registry_lock(self.project):
+                fresh = self.picker.canonical_read_stream_registry(self.picker.DATA_ROOT, self.project)
+                fresh['streams'][1]['workingRecords'] = 'none'
+                self.picker.write_json_atomic(path, fresh)
+            return self.session
+        with mock.patch.object(self.picker, 'resolve_active_stream', return_value=({'version':1,'projects':[self.project]}, self.project, stale, target)), \
+             mock.patch.object(self.picker, 'load_session', return_value=self.session), \
+             mock.patch.object(self.picker, 'reconcile_session', side_effect=policy_changed), \
+             mock.patch.object(self.picker, 'close_stream'), \
+             mock.patch.object(self.picker.subprocess, 'run'):
+            self.picker.archive_stream_noninteractive(self.project['id'], target['id'])
+        records = {s['id']: s for s in self.picker.load_stream_registry(self.project)['streams']}
+        self.assertEqual(records[sibling['id']]['workingRecords'], 'none')
+        self.assertIsNotNone(records[target['id']]['archivedAt'])
+
     def test_archive_stream_closes_workspace_before_registry_update(self):
         stream = {"id": str(uuid.uuid4()), "name": "Focused Work", "archivedAt": None, "updatedAt": "before"}
         stream_registry = {"version": 1, "streams": [stream]}
@@ -833,6 +858,7 @@ class PickerTests(unittest.TestCase):
         stream_two = {"id": str(uuid.uuid4()), "name": "Two", "archivedAt": None}
         project = {**self.project, "archivedAt": None, "updatedAt": "before"}
         registry = {"version": 1, "projects": [project]}
+        self.picker.write_json_atomic(self.picker.REGISTRY_PATH, registry)
         calls = []
         with mock.patch.object(self.picker, 'live_workspace_exists', return_value=False), \
              mock.patch.object(self.picker, "load_stream_registry", return_value={"version": 1, "streams": [stream_one, stream_two]}), \
@@ -849,6 +875,7 @@ class PickerTests(unittest.TestCase):
         stream = {"id": str(uuid.uuid4()), "name": "One", "mainDirectory": None, "archivedAt": None}
         project = {**self.project, "archivedAt": None, "updatedAt": "before"}
         registry = {"version": 1, "projects": [project]}
+        self.picker.write_json_atomic(self.picker.REGISTRY_PATH, registry)
         self.picker.initialize_project_home(project)
         self.picker.initialize_stream_home(project, stream)
         project_marker = self.picker.project_home(project) / "NOTES.md"
@@ -867,6 +894,7 @@ class PickerTests(unittest.TestCase):
         stream = {"id": str(uuid.uuid4()), "name": "One", "archivedAt": None}
         project = {**self.project, "archivedAt": None, "updatedAt": "before"}
         registry = {"version": 1, "projects": [project]}
+        self.picker.write_json_atomic(self.picker.REGISTRY_PATH, registry)
         with mock.patch.object(self.picker, 'live_workspace_exists', return_value=False), \
              mock.patch.object(self.picker, "load_stream_registry", return_value={"version": 1, "streams": [stream]}), \
              mock.patch.object(self.picker, "close_stream", side_effect=RuntimeError("window refused")), \

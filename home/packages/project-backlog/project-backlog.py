@@ -30,11 +30,10 @@ def settings():
             or not isinstance(config.get("scopes"), list) or not isinstance(config.get("projects", []), list)
             or type(config.get("newProjects", False)) is not bool):
         raise ValueError("Malformed Backlog policy configuration")
-    if config.get("newProjects"):
-        ports = config.get("defaultPorts")
-        if (not isinstance(ports, list) or len(ports) != 2 or any(type(p) is not int for p in ports)
-                or not 1 <= ports[0] <= ports[1] <= 65535):
-            raise ValueError("Malformed default Backlog port pool")
+    ports = config.setdefault("defaultPorts", [16600, 19999])
+    if (not isinstance(ports, list) or len(ports) != 2 or any(type(p) is not int for p in ports)
+            or not 1 <= ports[0] <= ports[1] <= 65535):
+        raise ValueError("Malformed default Backlog port pool")
     return config
 
 
@@ -50,11 +49,12 @@ def select_scope(config, project_id=None, stream_id=None, key=None):
         # Registry-marked new projects inherit PM without a per-UUID deployment.
         registry, _ = read_registry(data_root() / "projects.json", data_root())
         for project in registry["projects"]:
-            if project.get("archivedAt") or not select_scope(config, project["id"]):
+            if project.get("archivedAt"):
                 continue
-            if project["id"] == key:
+            if project["id"] == key and select_scope(config, project["id"]):
                 candidates.add((project["id"], None))
-            if find_stream(read_stream_registry_view(data_root(), project), stream_id=key):
+            stream = find_stream(read_stream_registry_view(data_root(), project), stream_id=key)
+            if stream and not stream.get("archivedAt") and select_scope(config, project["id"], key):
                 candidates.add((project["id"], key))
         if len(candidates) > 1:
             raise RuntimeError("Ambiguous Backlog instance")
@@ -76,12 +76,16 @@ def select_scope(config, project_id=None, stream_id=None, key=None):
         if not matches and project_id:
             registry, _ = read_registry(data_root() / "projects.json", data_root())
             project = find_project(registry, project_id=project_id)
-            if project and project.get("workingRecords") == "backlog":
-                canonical_uuid(project_id)
+            if project:
+                stream = None
                 if stream_id:
                     canonical_uuid(stream_id, kind="Stream")
-                return {"projectId": project_id, "streamId": stream_id,
-                        "ports": config["defaultPorts"], "portPool": "default"}
+                    stream = find_stream(read_stream_registry(data_root(), project), stream_id=stream_id)
+                policy = (stream or {}).get("workingRecords", project.get("workingRecords"))
+                if policy == "backlog":
+                    canonical_uuid(project_id)
+                    return {"projectId": project_id, "streamId": stream_id,
+                            "ports": config["defaultPorts"], "portPool": "default"}
     if len(matches) > 1:
         raise RuntimeError("Ambiguous Backlog scope configuration")
     return matches[0] if matches else None
@@ -130,7 +134,10 @@ def with_port(config, scope):
         low, high = scope["ports"]
         for key, port in ports.items():
             canonical_uuid(key)
-            if type(port) is not int or not low <= port <= high:
+            # Imported reservations retain their URLs outside the allocation pool.
+            # Only new allocations are constrained to the configured pool.
+            valid = 1 <= port <= 65535 if type(port) is int else False
+            if not valid or (scope.get("portPool") != "default" and not low <= port <= high):
                 raise RuntimeError("Backlog port map is outside its configured range")
         if len(set(ports.values())) != len(ports):
             raise RuntimeError("Duplicate Backlog ports")
@@ -343,6 +350,14 @@ def main():
         else:
             value = open_owner(bridge, config, scope, options.target, all_projects=options.all_projects)
         print(json.dumps(value))
+        return
+    if args[:1] == ["policy"]:
+        from registry_migration import policy
+        policy(sys.modules[__name__], args[1:])
+        return
+    if args[:1] == ["migrate-registry"]:
+        from registry_migration import migrate
+        migrate(sys.modules[__name__], args[1:])
         return
     if args == ["new-projects"]:
         # Policy-only creation probe: no UUID/store/port allocation.

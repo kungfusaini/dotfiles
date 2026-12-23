@@ -313,6 +313,21 @@ def validate_registry(value: object, data_root: Path) -> tuple[dict, bool]:
     return normalized_registry, changed
 
 
+@contextmanager
+def project_registry_lock(data_root: Path):
+    """Serialize project membership/policy writers (readers remain lock-free)."""
+    ensure_private_directory(data_root)
+    descriptor = os.open(data_root / '.registry.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise RegistryError('Unsafe project registry lock')
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def read_registry(registry_path: Path, data_root: Path) -> tuple[dict, bool]:
     if not registry_path.exists():
         return {"version": REGISTRY_VERSION, "projects": []}, False
@@ -336,6 +351,8 @@ def validate_stream_registry(value: object, data_root: Path, project: dict) -> d
             raise RegistryError(f"Stream record {index} must be an object")
         stream = dict(raw)
         stream_id = canonical_uuid(stream.get("id"), kind="Stream")
+        if "workingRecords" in stream and stream["workingRecords"] not in ("backlog", "none"):
+            raise RegistryError(f"Stream {stream_id} has invalid workingRecords policy")
         name = validate_project_name(stream.get("name"))
         if stream_id in seen_ids:
             raise RegistryError(f"Duplicate stream ID: {stream_id}")

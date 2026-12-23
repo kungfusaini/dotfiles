@@ -117,11 +117,13 @@ def store_snapshot(bridge, scope):
 
 def known_ports(bridge, config, project):
     policies = [p for p in config.get('projects', []) if p['projectId'] == project['id']]
-    shared = project.get('workingRecords') == 'backlog' and not policies
+    # Registry-enabled streams may have an opted-out parent. They still use the
+    # shared reservation registry, just like inherited project-owned stores.
+    shared = not policies
     scope = {'projectId': project['id'], 'portPool': 'default' if shared else 'project'}
     home, path, _ = bridge.port_map_paths(scope)
     fd = directory(home) if shared else home_directory(bridge, home)
-    allowed = config['defaultPorts'] if shared else policies[0]['ports'] if policies else None
+    allowed = config.get('defaultPorts', [16600, 19999]) if shared else policies[0]['ports']
     try:
         try:
             value = json.loads(read_file(fd, path.name, [1024 * 1024, 1]))
@@ -132,7 +134,8 @@ def known_ports(bridge, config, project):
         ports = value['ports']
         for key, port in ports.items():
             bridge.canonical_uuid(key)
-            if type(port) is not int or not allowed or not allowed[0] <= port <= allowed[1]:
+            valid = 1 <= port <= 65535 if type(port) is int else False
+            if not valid or not allowed or (not shared and not allowed[0] <= port <= allowed[1]):
                 raise RuntimeError('Invalid existing port reservation')
         if len(set(ports.values())) != len(ports):
             raise RuntimeError('Duplicate port reservation')

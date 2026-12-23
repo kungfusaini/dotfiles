@@ -139,78 +139,8 @@ in
       # New projects get PM records at creation; existing projects retain their policy.
       newProjects = true;
       defaultPorts = [ 16600 19999 ];
-      # Approved working-record cutover: prepared projects inherit PM in future streams.
-      # Elijah remains deferred while its live records are reconciled.
-      projects = [{
-        projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";
-        ports = [ 16421 16520 ];
-      } {
-        # Project Midguard
-        projectId = "77f5e722-c1a6-4016-966d-b1c8f0824d33";
-        ports = [ 22000 22099 ];
-      } {
-        # Reliq
-        projectId = "ac5fbc20-b262-446a-9bf8-600a349d751e";
-        ports = [ 22100 22199 ];
-      } {
-        # Personal Website
-        projectId = "fd74829a-b584-46df-9815-ff77adbcf12b";
-        ports = [ 22200 22299 ];
-      } {
-        # Machine
-        projectId = "3cdd2a27-be51-451c-bfa1-0e181e942198";
-        ports = [ 22300 22399 ];
-      } {
-        # Life Atlas
-        projectId = "e4485711-9787-4271-b7b7-11eebe72997c";
-        ports = [ 22400 22499 ];
-      } {
-        # Personal Admin
-        projectId = "92f1c3ae-c2b1-40cd-8b20-3118ed1746b7";
-        ports = [ 22500 22599 ];
-      } {
-        # Noema
-        projectId = "3d050b93-da3d-4247-a4ba-f9f3ec0eaf46";
-        ports = [ 22600 22699 ];
-      } {
-        # Venture Workspace
-        projectId = "f7051f30-9898-4d22-b27e-cb3987e33fbb";
-        ports = [ 22700 22799 ];
-      } {
-        # Corda
-        projectId = "9e10003f-0e92-458d-b197-0ae0716ab56d";
-        ports = [ 22800 22899 ];
-      } {
-        # Arcane Codex (reconciled after its active writers settled)
-        projectId = "8e1b4cba-4b71-4b0c-902b-9ea9ea57bbc3";
-        ports = [ 22900 22999 ];
-      }];
-      # Keep the established Agents viewer's URL and service identity.
-      scopes = [{
-        projectId = "acc64f77-cf2f-4b4f-ac51-73bd72407347";
-        streamId = "b5c4f742-e090-438c-8110-2af5bf59f1de";
-        port = 16420;
-      } {
-        # Elijah: opt in Logging & Observability only, not sibling streams.
-        projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
-        streamId = "ac70918f-7624-4484-99ec-88c34f9aaeee";
-        port = 16521;
-      } {
-        # Elijah: Model Gateway document follow-up only; preserve legacy records.
-        projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
-        streamId = "514734ac-971f-4bca-a1ca-dab1b01da194";
-        port = 16522;
-      } {
-        # Elijah: Software Factory workflow spec only; preserve legacy records.
-        projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
-        streamId = "5c61623c-40cc-4b9b-9bf3-63ac0f657971";
-        port = 16523;
-      } {
-        # Elijah: CI/CD specification and tasks only; preserve legacy records.
-        projectId = "71717bd1-0e66-4fb6-8757-12042fcb2a2a";
-        streamId = "dfed840b-bf59-4124-9b6a-5a2688a93052";
-        port = 16524;
-      }];
+      # Enablement/inheritance belongs to project and stream registries.
+      # Stable URLs live in the private shared port registry, not per-UUID Nix lists.
     };
   };
 }
