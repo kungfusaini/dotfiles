@@ -5,6 +5,7 @@ let
   browserAutomation = pkgs.callPackage ../packages/pi-browser { };
   arenaCli = pkgs.callPackage ../packages/arena-cli { };
   shopCli = pkgs.callPackage ../packages/shop-cli { };
+  slackRead = pkgs.callPackage ../packages/pi-slack-read { };
   privateChat = pkgs.callPackage ../packages/pi-private {
     pi = lib.findFirst (p: (p.pname or "") == "pi-coding-agent")
       (throw "pi-private requires the host's Pi package") osConfig.users.users.sumeet.packages;
@@ -43,7 +44,7 @@ let
   };
 in
 {
-  home.packages = [ modelDiscovery browserAutomation arenaCli shopCli privateChat emojiNormalizer pkgs.python3 pkgs.curl ];
+  home.packages = [ modelDiscovery browserAutomation arenaCli shopCli slackRead privateChat emojiNormalizer pkgs.python3 pkgs.curl ];
 
   systemd.user.services.pi-model-discovery = {
     Unit.Description = "Check the authenticated Codex model catalog without invoking models";
@@ -129,6 +130,10 @@ in
     [ "@python@" "@ffmpeg@" "@aubio@" ]
     [ "${musicLoopPython}" "${lib.getBin pkgs.ffmpeg}" "${lib.getBin pkgs.aubio}" ]
     (builtins.readFile ../config/pi/skills/music-loop-extraction/references/tools.md.in);
+  xdg.configFile."pi/agent/skills/slack" = {
+    source = ../config/pi/skills/slack;
+    recursive = true;
+  };
   xdg.configFile."pi/agent/skills/arena/SKILL.md".source = ../config/pi/skills/arena/SKILL.md;
   xdg.configFile."pi/agent/skills/command-center-roundup/SKILL.md".source = ../config/pi/skills/command-center-roundup/SKILL.md;
   xdg.configFile."pi/agent/skills/gemini-share-capture/SKILL.md" = {

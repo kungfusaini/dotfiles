@@ -1,0 +1,15 @@
+{
+  "display_information": {
+    "name": "Pi Slack Research",
+    "description": "Personal, read-only public-channel research from project-scoped Pi sessions"
+  },
+  "oauth_config": {
+    "scopes": {
+      "user": ["search:read.public", "channels:read", "channels:history", "users:read"]
+    }
+  },
+  "settings": {
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": false
+  }
+}
