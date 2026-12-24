@@ -99,6 +99,7 @@ in
     nodejs
     poppler-utils
     xarchiver
+    (callPackage ./packages/fashioncraft { })
     (callPackage ./packages/stremio.nix { })
     (callPackage ./packages/private-x11 { })
   ];
