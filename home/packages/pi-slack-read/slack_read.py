@@ -1,4 +1,4 @@
-"""Public-channel Slack research via Project Object's scoped API/keyring integration."""
+"""Read-only Slack research with explicit per-project DM opt-in and scoped credentials."""
 import argparse
 import json
 import os
@@ -50,6 +50,9 @@ class Slack:
         if not profile.get("team_id"):
             raise SlackError("Slack is not connected: authorize the read-only app and record its verified workspace ID")
         self.team = identifier(profile["team_id"], "T")
+        self.allow_dms = profile.get("allow_dms", False)
+        if not isinstance(self.allow_dms, bool):
+            raise SlackError("allow_dms must be an explicit boolean")
         metadata = self.command(["describe", self.api])
         if metadata.get("base_url") != "https://slack.com" or metadata.get("auth_type") != "bearer":
             raise SlackError("Slack connection must use bearer authentication at https://slack.com")
@@ -94,29 +97,59 @@ class Slack:
             raise SlackError("Slack response did not confirm success")
         return data
 
-    def public_channel(self, channel):
-        identifier(channel, "C")
+    def conversation_kind(self, info):
+        identifier(info.get("id"), "[CDG]")
+        if info.get("context_team_id", self.team) != self.team:
+            raise SlackError("Conversation is not in the configured workspace")
+        if any(key in info and not isinstance(info[key], bool)
+               for key in ("is_im", "is_mpim", "is_private", "is_channel")):
+            raise SlackError("Invalid conversation flags")
+        im, mpim = info.get("is_im", False), info.get("is_mpim", False)
+        # IM objects can omit is_private and is_mpim. ID prefixes alone do not classify them.
+        if im and not mpim and info.get("is_channel") is not True:
+            return "im"
+        if mpim and not im and info.get("is_channel") is not True:
+            return "mpim"
+        if (info.get("is_private") is False and info.get("is_im") is False
+                and info.get("is_mpim") is False):
+            return "public_channel"
+        raise SlackError("Private channels and unverified conversation types are not supported")
+
+    def conversation_info(self, channel):
+        identifier(channel, "[CDG]" if self.allow_dms else "C")
         info = mapping(self.call("conversations.info", channel=channel).get("channel"))
-        if (info.get("id") != channel or info.get("is_private") is not False
-                or info.get("is_im") is not False or info.get("is_mpim") is not False
-                or info.get("context_team_id", self.team) != self.team):
-            raise SlackError("Only verified public channels in this workspace are supported")
+        if info.get("id") != channel:
+            raise SlackError("Conversation ID mismatch")
+        kind = self.conversation_kind(info)
+        if kind != "public_channel" and not self.allow_dms:
+            raise SlackError("DM access is not enabled in this project profile")
+        return info
+
+    @staticmethod
+    def conversation_metadata(info):
+        # Discovery/info must not leak the latest message returned in some IM objects.
+        return {key: info[key] for key in ("id", "name", "user", "is_im", "is_mpim") if key in info}
 
     def execute(self, args):
         paging = {"limit": args.limit}
         if args.cursor:
             paging["cursor"] = args.cursor
         if args.operation == "status":
-            return {"ok": True, "identity": self.identity, "mode": "public-channel-read-only"}
-        if args.operation == "channels":
-            data = self.call("conversations.list", types="public_channel", exclude_archived="true",
-                             team_id=self.team, **paging)
+            return {"ok": True, "identity": self.identity,
+                    "mode": "public-channel-and-dm-read-only" if self.allow_dms else "public-channel-read-only",
+                    "note": "Mode reflects profile policy, not proof of granted token scopes"}
+        if args.operation in ("channels", "dms"):
+            dm = args.operation == "dms"
+            if dm and not self.allow_dms:
+                raise SlackError("DM access is not enabled in this project profile")
+            data = self.call("conversations.list", types="im,mpim" if dm else "public_channel",
+                             exclude_archived="true", team_id=self.team, **paging)
             channels = objects(data.get("channels"))
-            if any(c.get("is_private") is not False or c.get("is_im") is not False
-                   or c.get("is_mpim") is not False
-                   or c.get("context_team_id", self.team) != self.team for c in channels):
-                raise SlackError("Unexpected non-public or foreign channel in response")
-            return {"ok": True, "channels": channels, "response_metadata": data.get("response_metadata", {})}
+            kinds = {"im", "mpim"} if dm else {"public_channel"}
+            if any(self.conversation_kind(c) not in kinds for c in channels):
+                raise SlackError("Unexpected conversation type in listing; results withheld")
+            return {"ok": True, "channels": [self.conversation_metadata(c) for c in channels] if dm else channels,
+                    "response_metadata": data.get("response_metadata", {})}
         if args.operation == "user":
             data = self.call("users.info", user=identifier(args.user, "U"))
             user = mapping(data.get("user"))
@@ -146,7 +179,10 @@ class Slack:
                     "response_metadata": metadata, "warnings": warnings,
                     "page_limit_reached": data.get("page_limit_reached", False)
                         or "search_page_limit_reached" in warnings}
-        self.public_channel(args.channel)
+        info = self.conversation_info(args.channel)
+        if args.operation == "info":
+            return {"ok": True, "conversation": self.conversation_metadata(info),
+                    "kind": self.conversation_kind(info)}
         params = {"channel": args.channel, **paging}
         if args.operation == "thread":
             if not re.fullmatch(r"[0-9]+\.[0-9]{6}", args.ts):
@@ -161,12 +197,14 @@ def main(argv=None):
     parser.add_argument("--limit", type=page_limit, default=20)
     parser.add_argument("--cursor", default="", help="Next cursor from the previous response; one page per invocation")
     sub = parser.add_subparsers(dest="operation", required=True)
-    for name in ("status", "channels"):
+    for name in ("status", "channels", "dms"):
         sub.add_parser(name)
     search = sub.add_parser("search")
     search.add_argument("query")
     user = sub.add_parser("user")
     user.add_argument("user")
+    info = sub.add_parser("info", help="Verify conversation type and return minimal metadata, never its latest message")
+    info.add_argument("channel")
     history = sub.add_parser("history")
     history.add_argument("channel")
     thread = sub.add_parser("thread")

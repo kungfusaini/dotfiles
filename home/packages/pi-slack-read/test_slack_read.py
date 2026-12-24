@@ -198,6 +198,81 @@ class SlackTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("not connected", result.stderr)
 
+    def test_dm_opt_in_must_be_boolean_before_any_api_call(self):
+        for value in ("true", 1, None, [], {}):
+            with self.assertRaisesRegex(m.SlackError, "explicit boolean"):
+                self.client(allow_dms=value)
+        self.assertEqual(self.api.calls, [])
+
+    def test_default_profile_cannot_list_or_read_dms(self):
+        client = self.client()
+        count = len(self.api.calls)
+        with self.assertRaises(m.SlackError):
+            client.execute(args("dms"))
+        with self.assertRaises(m.SlackError):
+            client.execute(args("history", channel="D12345678"))
+        self.assertEqual(len(self.api.calls), count)
+
+    def test_minimal_im_info_does_not_require_channel_only_flags_or_emit_latest(self):
+        self.api.responses["conversations.info"] = {"ok": True, "channel": {
+            "id": "D12345678", "is_im": True, "user": "U87654321", "latest": {"text": "unrelated latest"}}}
+        result = self.client(allow_dms=True).execute(args("info", channel="D12345678"))
+        self.assertEqual(result["kind"], "im")
+        self.assertEqual(result["conversation"]["user"], "U87654321")
+        self.assertNotIn("latest", result["conversation"])
+        self.assertNotIn("unrelated", json.dumps(result))
+
+    def test_dm_discovery_types_pagination_and_no_incidental_content(self):
+        self.api.responses["conversations.list"] = {"ok": True, "channels": [
+            {"id": "D12345678", "is_im": True, "user": "U87654321", "latest": {"text": "not discovery"}},
+            {"id": "G12345678", "is_mpim": True, "is_im": False, "is_private": True}],
+            "response_metadata": {"next_cursor": "dm-next"}}
+        result = self.client(allow_dms=True).execute(args("dms"))
+        query = parse_qs(urlsplit(self.api.calls[-1][4]).query)
+        self.assertEqual(query["types"], ["im,mpim"])
+        self.assertEqual(len(result["channels"]), 2)
+        self.assertEqual(result["response_metadata"]["next_cursor"], "dm-next")
+        self.assertNotIn("not discovery", json.dumps(result))
+
+    def test_dm_history_and_group_threads_after_type_verification(self):
+        client = self.client(allow_dms=True)
+        for operation,info in [
+            ("history", {"id": "D12345678", "is_im": True}),
+            ("thread", {"id": "G12345678", "is_im": False, "is_mpim": True, "is_private": True}),
+        ]:
+            self.api.responses["conversations.info"] = {"ok": True, "channel": info}
+            result = client.execute(args(operation, channel=info["id"], ts="1234567890.123456"))
+            self.assertTrue(result["ok"])
+            self.assertIn("conversations.info", self.api.calls[-2][4])
+            self.assertIn("conversations." + ("replies" if operation == "thread" else "history"), self.api.calls[-1][4])
+
+    def test_dm_enabled_still_rejects_private_unknown_foreign_and_id_mismatch(self):
+        client = self.client(allow_dms=True)
+        for info in ({**PUBLIC, "is_private": True}, {"id": "G12345678"},
+                     {"id": "G12345678", "is_im": True, "is_mpim": True},
+                     {"id": "G12345678", "is_im": "true"},
+                     {"id": "G12345678", "is_im": True, "context_team_id": "T87654321"}):
+            self.api.responses["conversations.info"] = {"ok": True, "channel": info}
+            with self.assertRaises(m.SlackError):
+                client.execute(args("history", channel="G12345678"))
+        self.assertFalse(any("conversations.history" in c[4] for c in self.api.calls if c[1] == "request"))
+
+    def test_dm_listing_rejects_private_channels_and_public_listing_rejects_dm(self):
+        client = self.client(allow_dms=True)
+        self.api.responses["conversations.list"]["channels"] = [{**PUBLIC, "is_private": True}]
+        with self.assertRaises(m.SlackError):
+            client.execute(args("dms"))
+        self.api.responses["conversations.list"]["channels"] = [{"id": "D12345678", "is_im": True}]
+        with self.assertRaises(m.SlackError):
+            client.execute(args("channels"))
+
+    def test_dm_enabled_search_stays_public_only_and_writes_still_rejected(self):
+        client = self.client(allow_dms=True)
+        client.execute(args("search", query="fixture"))
+        self.assertEqual(json.loads(self.api.calls[-1][-1])["channel_types"], ["public_channel"])
+        with self.assertRaises(m.SlackError):
+            client.call("chat.postMessage")
+
     def test_limit_boundaries(self):
         for limit in (0, 21, -1):
             with self.assertRaises(argparse.ArgumentTypeError):

@@ -31,7 +31,9 @@ never silently fall back to legacy search or expand permissions.
    approved setup scope. Obtain administrator approval if Slack requires it.
 2. Verify the app's **User Token Scopes** are exactly `search:read.public`,
    `channels:read`, `channels:history`, `users:read`. No Bot Token Scopes,
-   private/DM/file/email scopes, write scopes, events or incoming webhooks.
+   private-channel/DM/file/email scopes, write scopes, events or incoming webhooks
+   for the default public-only setup. Explicitly approved DM access uses the
+   separate extension below.
 3. Have the human install/authorise the app and enter its **user OAuth token**
    directly into the hidden local keyring prompt. Do not capture the token in
    browser snapshots/DOM, shell arguments, environment, logs, notes or Git. A bot
@@ -72,6 +74,39 @@ Suspend all browser inspection while the human signs in/authorises or views
 credentials, wait for explicit handback, and never inspect filled token fields.
 Do not attach to another session's browser or bypass profile contention.
 
+## Explicit DM extension
+
+DM access is off unless a project profile contains `"allow_dms": true` (a boolean,
+not a string). It enables **all** accessible 1:1 and group DMs, not a per-contact
+allowlist. Obtain explicit approval before changing the profile/app. Add only
+`im:read`, `im:history`, `mpim:read`, `mpim:history` user scopes to the existing
+app; `app-manifest-dms.json` documents the full eight-scope variant. Keep the
+public-only manifest as the default for other projects.
+
+Slack grants these scopes broadly across the signed-in user's DMs. Reinstall and
+have the human approve the new permissions, then use the same hidden credential
+prompt to store the reauthorised user token. Do not create a second app, inspect
+tokens in the page, or reuse an old token and claim it has new scopes. The
+profile's mode indicates local policy, **not proof of token capabilities**.
+Verify real `info`/history calls after reauthorisation and respect missing_scope.
+
+`dms` lists one page of IM/MPIM metadata with no latest-message previews. `info ID`
+verifies type and returns minimal metadata (including a 1:1 DM's peer `user`).
+`history ID` and `thread ID TS` accept public channels or opted-in DMs. Use actual
+flags, not ID prefixes: IM objects may omit is_private/is_mpim, and MPIM IDs can
+look like private-channel IDs. Ordinary private channels are always rejected.
+Search remains public-only: no `search:read.im`/`search:read.mpim`, no DM indexing,
+message cache, downloads, marking-read calls, or writes. Listing all DMs is not
+permission to read all of their messages unprompted. Use a known relevant ID
+before broad discovery; resolve the peer before attributing a conversation.
+
+```sh
+pi-slack-read --profile "$PROFILE" dms
+pi-slack-read --profile "$PROFILE" info D12345678
+pi-slack-read --profile "$PROFILE" history D12345678
+pi-slack-read --profile "$PROFILE" thread G12345678 1234567890.123456
+```
+
 ## Profile and commands
 
 ```json
@@ -83,7 +118,8 @@ Do not attach to another session's browser or bypass profile contention.
 ```
 
 Null deliberately blocks all network calls until the intended workspace ID is
-verified. Profiles contain no secrets and no inline auth settings.
+verified. Profiles contain no secrets and no inline auth settings. Omitted
+`allow_dms` means false; a separately approved DM profile adds `"allow_dms": true`.
 
 ```sh
 pi-slack-read --profile "$PROJECT_OBJECT_HOME/skills/elijah-slack/connection.json" status
@@ -103,9 +139,10 @@ safe warning codes/page-limit indications for other successful responses.
 
 ## Boundaries and verification
 
-The command only offers status, public channels, message search, history,
-threads and minimal user resolution (no email). It allowlists read endpoints;
-POST search is read-only. It checks actual channel privacy/DM flags before
+The command offers status, public channels, public-message search, history,
+threads and minimal user resolution (no email), with explicitly opted-in DM
+listing/info/history/threads. It allowlists read endpoints; POST search is
+read-only. It checks actual conversation flags and project DM policy before
 fetching history/threads and withholds foreign-workspace search results. It
 rejects org-wide installs. Each invocation rechecks identity.
 
@@ -117,7 +154,9 @@ Never use a broader existing personal/bot token to make a test pass.
 
 Build-time tests exercise installed module behavior with fake API responses:
 identity/origin/project checks; public-only search; public-channel verification;
-private/DM/foreign rejection; exact pagination; error redaction; no write methods
+private/foreign rejection and default DM denial; explicit boolean DM opt-in,
+minimal IM/MPIM objects, content-free discovery, public-only search even in DM
+mode; exact pagination; error redaction; no write methods
 or automatic retries. They do not prove a real Slack connection. Separate Pi
 loader/Project Object tests cover global skill discovery and project→stream
 inheritance without exposing the companion to an unrelated project.
