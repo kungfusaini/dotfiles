@@ -124,6 +124,8 @@ Important roots:
 - `~/Downloads` and `~/Desktop` — temporary inboxes only; do not archive material there.
 - `~/.config`, `~/.local`, and `~/.cache` — XDG configuration, data/state, and cache locations.
 
+**Portal:** `~/portal` is the shared online folder for file exchange. It mounts automatically; it is not offline storage or a backup. See `/home/sumeet/.config/nixos/docs/portal.md` for details.
+
 ### `~/matrix`
 
 `~/matrix` is the technical workspace. Keep only these direct children:
