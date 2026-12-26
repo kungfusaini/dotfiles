@@ -6,6 +6,7 @@ let
   arenaCli = pkgs.callPackage ../packages/arena-cli { };
   shopCli = pkgs.callPackage ../packages/shop-cli { };
   slackRead = pkgs.callPackage ../packages/pi-slack-read { };
+  djiMedia = pkgs.callPackage ../packages/dji-media { };
   privateChat = pkgs.callPackage ../packages/pi-private {
     pi = lib.findFirst (p: (p.pname or "") == "pi-coding-agent")
       (throw "pi-private requires the host's Pi package") osConfig.users.users.sumeet.packages;
@@ -44,7 +45,7 @@ let
   };
 in
 {
-  home.packages = [ modelDiscovery browserAutomation arenaCli shopCli slackRead privateChat emojiNormalizer pkgs.python3 pkgs.curl ];
+  home.packages = [ modelDiscovery browserAutomation arenaCli shopCli slackRead djiMedia privateChat emojiNormalizer pkgs.python3 pkgs.curl ];
 
   systemd.user.services.pi-model-discovery = {
     Unit.Description = "Check the authenticated Codex model catalog without invoking models";
@@ -91,6 +92,9 @@ in
   xdg.configFile."pi/agent/extensions/private.ts".text = builtins.replaceStrings
     [ "@privateChat@" ] [ "${privateChat}" ]
     (builtins.readFile ../config/pi/extensions/private.ts);
+  xdg.configFile."pi/agent/extensions/dji-media.ts".text = builtins.replaceStrings
+    [ "@djiMedia@" ] [ "${djiMedia}" ]
+    (builtins.readFile ../config/pi/extensions/dji-media.ts);
   xdg.configFile."pi/agent/extensions/chatid.ts".source = ../config/pi/extensions/chatid.ts;
   xdg.configFile."pi/agent/extensions/command-terminal.ts".source = ../config/pi/extensions/command-terminal.ts;
   xdg.configFile."pi/agent/extensions/codex-imagegen.ts".source = ../config/pi/extensions/codex-imagegen.ts;
